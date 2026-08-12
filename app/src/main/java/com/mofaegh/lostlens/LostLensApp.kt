@@ -1,5 +1,9 @@
 package com.mofaegh.lostlens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,18 +24,38 @@ fun LostLensApp() {
         mutableStateOf<String?>(null)
     }
 
+    var selectedPhotoUri by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
     val selectedColor = LostLensColors.find {
         it.name == selectedColorName
     }
 
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+
+        if (uri != null) {
+            selectedPhotoUri = uri.toString()
+        }
+    }
+
     HomeScreen(
         selectedColor = selectedColor,
+
         onChooseColor = {
             showColorPicker = true
         },
+
         onAddPhoto = {
-            // Photo picker will be added later
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(
+                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                )
+            )
         },
+
         onStartSearch = {
             // Camera search will be added later
         }
@@ -40,10 +64,12 @@ fun LostLensApp() {
     if (showColorPicker) {
         ColorPickerSheet(
             selectedColor = selectedColor,
+
             onColorSelected = { color ->
                 selectedColorName = color.name
                 showColorPicker = false
             },
+
             onDismiss = {
                 showColorPicker = false
             }
