@@ -2,6 +2,7 @@ package com.mofaegh.lostlens.ui.search
 
 import android.util.Log
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -23,7 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleOwner
+import com.mofaegh.lostlens.camera.FrameAnalyzer
+import java.util.concurrent.Executors
 
 @Composable
 fun SearchScreen(
@@ -84,17 +87,30 @@ private fun CameraPreview(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleOwner = context as LifecycleOwner
 
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode =
+                PreviewView.ImplementationMode.COMPATIBLE
         }
     }
 
     val cameraProviderFuture = remember {
         ProcessCameraProvider.getInstance(context)
+    }
+
+    val cameraExecutor = remember {
+        Executors.newSingleThreadExecutor()
+    }
+
+    val imageAnalysis = remember {
+        ImageAnalysis.Builder()
+            .setBackpressureStrategy(
+                ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+            )
+            .build()
     }
 
     AndroidView(
@@ -109,19 +125,27 @@ private fun CameraPreview(
         previewView
     ) {
 
-        val executor = ContextCompat.getMainExecutor(context)
+        val mainExecutor =
+            ContextCompat.getMainExecutor(context)
+
+        imageAnalysis.setAnalyzer(
+            cameraExecutor,
+            FrameAnalyzer()
+        )
 
         val listener = Runnable {
 
             try {
-                val cameraProvider = cameraProviderFuture.get()
+                val cameraProvider =
+                    cameraProviderFuture.get()
 
-                val preview = Preview.Builder()
-                    .build()
-                    .also {
-                        it.surfaceProvider =
-                            previewView.surfaceProvider
-                    }
+                val preview =
+                    Preview.Builder()
+                        .build()
+                        .also {
+                            it.surfaceProvider =
+                                previewView.surfaceProvider
+                        }
 
                 val cameraSelector =
                     CameraSelector.DEFAULT_BACK_CAMERA
@@ -131,14 +155,20 @@ private fun CameraPreview(
                 cameraProvider.bindToLifecycle(
                     lifecycleOwner,
                     cameraSelector,
-                    preview
+                    preview,
+                    imageAnalysis
+                )
+
+                Log.d(
+                    "LostLensCamera",
+                    "Preview and ImageAnalysis started"
                 )
 
             } catch (exception: Exception) {
 
                 Log.e(
                     "LostLensCamera",
-                    "Camera preview failed",
+                    "Camera initialization failed",
                     exception
                 )
             }
@@ -146,22 +176,24 @@ private fun CameraPreview(
 
         cameraProviderFuture.addListener(
             listener,
-            executor
+            mainExecutor
         )
 
         onDispose {
 
-            if (cameraProviderFuture.isDone) {
+            imageAnalysis.clearAnalyzer()
 
+            if (cameraProviderFuture.isDone) {
                 try {
                     cameraProviderFuture
                         .get()
                         .unbindAll()
-
                 } catch (_: Exception) {
                     // Nothing to clean up
                 }
             }
+
+            cameraExecutor.shutdown()
         }
     }
 }
