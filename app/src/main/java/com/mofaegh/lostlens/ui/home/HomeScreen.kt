@@ -1,7 +1,10 @@
 package com.mofaegh.lostlens.ui.home
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,9 +25,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -32,12 +41,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mofaegh.lostlens.ui.colorpicker.LostLensColor
 import com.mofaegh.lostlens.ui.theme.LostLensTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun HomeScreen(
     selectedColor: LostLensColor?,
+    selectedPhotoUri: String?,
     onChooseColor: () -> Unit,
     onAddPhoto: () -> Unit,
+    onRemovePhoto: () -> Unit,
     onStartSearch: () -> Unit
 ) {
     Scaffold(
@@ -55,7 +68,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(42.dp))
 
-            // LostLens logo
+            // App logo
             Box(
                 modifier = Modifier
                     .size(72.dp)
@@ -110,7 +123,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(40.dp))
 
-            // Color selection card
+            // Color card
             Card(
                 onClick = onChooseColor,
                 modifier = Modifier.fillMaxWidth(),
@@ -196,21 +209,30 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
 
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(16.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "+",
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Light,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                    if (selectedPhotoUri != null) {
+
+                        ReferencePhotoThumbnail(
+                            photoUri = selectedPhotoUri
                         )
+
+                    } else {
+
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(16.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "+",
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Light,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                     }
 
                     Column(
@@ -220,7 +242,11 @@ fun HomeScreen(
                     ) {
 
                         Text(
-                            text = "Add a reference photo",
+                            text = if (selectedPhotoUri == null) {
+                                "Add a reference photo"
+                            } else {
+                                "Reference photo"
+                            },
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -228,10 +254,29 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         Text(
-                            text = "Optional, but improves accuracy",
+                            text = if (selectedPhotoUri == null) {
+                                "Optional, but improves accuracy"
+                            } else {
+                                "Photo added · Tap to replace"
+                            },
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        if (selectedPhotoUri != null) {
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Text(
+                                text = "Remove photo",
+                                modifier = Modifier.clickable {
+                                    onRemovePhoto()
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
 
                     Text(
@@ -260,12 +305,22 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = if (selectedColor == null) {
-                    "Choose a color or add a photo to begin"
-                } else {
+            val clueText = when {
+                selectedColor != null && selectedPhotoUri != null ->
+                    "${selectedColor.name} + reference photo ready"
+
+                selectedColor != null ->
                     "${selectedColor.name} selected"
-                },
+
+                selectedPhotoUri != null ->
+                    "Reference photo ready"
+
+                else ->
+                    "Choose a color or add a photo to begin"
+            }
+
+            Text(
+                text = clueText,
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -275,14 +330,67 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun ReferencePhotoThumbnail(
+    photoUri: String
+) {
+    val context = LocalContext.current
+
+    val bitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        key1 = photoUri
+    ) {
+
+        value = withContext(Dispatchers.IO) {
+            try {
+                context.contentResolver
+                    .openInputStream(Uri.parse(photoUri))
+                    ?.use { inputStream ->
+                        BitmapFactory.decodeStream(inputStream)
+                    }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(58.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                MaterialTheme.colorScheme.secondaryContainer
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+
+        bitmap?.let {
+
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = "Reference photo",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+
+        } ?: Text(
+            text = "…",
+            fontSize = 20.sp,
+            color = MaterialTheme.colorScheme.onSecondaryContainer
+        )
+    }
+}
+
 @Preview(showBackground = true)
 @Composable
 private fun HomeScreenPreview() {
     LostLensTheme {
         HomeScreen(
             selectedColor = null,
+            selectedPhotoUri = null,
             onChooseColor = {},
             onAddPhoto = {},
+            onRemovePhoto = {},
             onStartSearch = {}
         )
     }

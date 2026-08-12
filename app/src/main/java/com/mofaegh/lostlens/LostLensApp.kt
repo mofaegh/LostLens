@@ -43,6 +43,7 @@ fun LostLensApp() {
 
     HomeScreen(
         selectedColor = selectedColor,
+        selectedPhotoUri = selectedPhotoUri,
 
         onChooseColor = {
             showColorPicker = true
@@ -54,6 +55,10 @@ fun LostLensApp() {
                     ActivityResultContracts.PickVisualMedia.ImageOnly
                 )
             )
+        },
+
+        onRemovePhoto = {
+            selectedPhotoUri = null
         },
 
         onStartSearch = {
