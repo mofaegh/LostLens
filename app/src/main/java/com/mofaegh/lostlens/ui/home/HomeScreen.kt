@@ -291,6 +291,7 @@ fun HomeScreen(
 
             Button(
                 onClick = onStartSearch,
+                enabled = selectedColor != null || selectedPhotoUri != null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(58.dp),
