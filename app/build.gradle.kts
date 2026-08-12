@@ -51,6 +51,7 @@ dependencies {
     // AndroidX
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    
 
     // CameraX
     implementation(libs.androidx.camera.core)
