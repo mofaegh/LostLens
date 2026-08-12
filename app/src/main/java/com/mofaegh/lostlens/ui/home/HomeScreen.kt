@@ -30,10 +30,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mofaegh.lostlens.ui.colorpicker.LostLensColor
 import com.mofaegh.lostlens.ui.theme.LostLensTheme
 
 @Composable
 fun HomeScreen(
+    selectedColor: LostLensColor?,
     onChooseColor: () -> Unit,
     onAddPhoto: () -> Unit,
     onStartSearch: () -> Unit
@@ -53,6 +55,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(42.dp))
 
+            // LostLens logo
             Box(
                 modifier = Modifier
                     .size(72.dp)
@@ -107,6 +110,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(40.dp))
 
+            // Color selection card
             Card(
                 onClick = onChooseColor,
                 modifier = Modifier.fillMaxWidth(),
@@ -126,23 +130,29 @@ fun HomeScreen(
                         modifier = Modifier
                             .size(52.dp)
                             .background(
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.primary,
-                                        MaterialTheme.colorScheme.tertiary
-                                    )
-                                ),
+                                color = selectedColor?.color
+                                    ?: MaterialTheme.colorScheme.primaryContainer,
                                 shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selectedColor == null) {
+                            Text(
+                                text = "●",
+                                fontSize = 18.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                    )
+                        }
+                    }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .padding(start = 18.dp)
                     ) {
+
                         Text(
-                            text = "Choose a color",
+                            text = selectedColor?.name ?: "Choose a color",
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -150,7 +160,11 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         Text(
-                            text = "An approximate shade is enough",
+                            text = if (selectedColor == null) {
+                                "An approximate shade is enough"
+                            } else {
+                                "Tap to change the selected color"
+                            },
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -166,6 +180,7 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            // Reference photo card
             Card(
                 onClick = onAddPhoto,
                 modifier = Modifier.fillMaxWidth(),
@@ -203,6 +218,7 @@ fun HomeScreen(
                             .weight(1f)
                             .padding(start = 18.dp)
                     ) {
+
                         Text(
                             text = "Add a reference photo",
                             fontSize = 17.sp,
@@ -245,7 +261,11 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = "Choose a color or add a photo to begin",
+                text = if (selectedColor == null) {
+                    "Choose a color or add a photo to begin"
+                } else {
+                    "${selectedColor.name} selected"
+                },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -260,6 +280,7 @@ fun HomeScreen(
 private fun HomeScreenPreview() {
     LostLensTheme {
         HomeScreen(
+            selectedColor = null,
             onChooseColor = {},
             onAddPhoto = {},
             onStartSearch = {}
