@@ -50,6 +50,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.activity.compose.BackHandler
 
 @Composable
 fun SearchScreen(
@@ -58,6 +59,9 @@ fun SearchScreen(
     selectedPhotoUri: String?,
     onBack: () -> Unit
 ) {
+    BackHandler {
+        onBack()
+    }
 
     val context =
         LocalContext.current
