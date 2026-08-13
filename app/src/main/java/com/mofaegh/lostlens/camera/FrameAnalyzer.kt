@@ -30,7 +30,7 @@ class FrameAnalyzer(
     private var frameCount = 0
 
     /*
-     * Bounding-box stabilization.
+     * Candidate bounding-box stabilization.
      */
     private var previousBoundingBox: RectF? = null
     private var missedDetections = 0
@@ -48,12 +48,20 @@ class FrameAnalyzer(
     private var hasSmoothedVisualSimilarity = false
 
     /*
-     * Last AI candidate position.
+     * Last region evaluated by AI.
      */
     private var previousAiBoundingBox: RectF? = null
 
     /*
-     * Temporal match-decision state.
+     * In Color + Photo mode this is the most recent
+     * color candidate that AI actually accepted.
+     *
+     * The raw HSV box is never shown directly.
+     */
+    private var verifiedColorPhotoBoundingBox: RectF? = null
+
+    /*
+     * Temporal match state.
      */
     private var currentMatchState =
         VisualMatchState.SEARCHING
@@ -62,7 +70,7 @@ class FrameAnalyzer(
     private var negativeConfirmationCount = 0
 
     /*
-     * Convert the selected search color to HSV once.
+     * Convert the selected color to HSV once.
      */
     private val targetHsv: FloatArray? =
         selectedColorArgb?.let { argb ->
@@ -96,7 +104,7 @@ class FrameAnalyzer(
                 /*
                  * COLOR ONLY
                  * or
-                 * COLOR + REFERENCE PHOTO
+                 * COLOR + PHOTO
                  */
                 hasColor -> {
 
@@ -115,9 +123,7 @@ class FrameAnalyzer(
                 }
 
                 /*
-                 * REFERENCE PHOTO ONLY.
-                 *
-                 * No color is required.
+                 * PHOTO ONLY
                  */
                 hasReference -> {
 
@@ -175,7 +181,7 @@ class FrameAnalyzer(
     }
 
     // =========================================================
-    // COLOR SEARCH
+    // COLOR CANDIDATE GENERATION
     // =========================================================
 
     private fun analyzeColorCandidate(
@@ -220,13 +226,15 @@ class FrameAnalyzer(
             (
                     cropWidth +
                             SAMPLE_STEP - 1
-                    ) / SAMPLE_STEP
+                    ) /
+                    SAMPLE_STEP
 
         val gridHeight =
             (
                     cropHeight +
                             SAMPLE_STEP - 1
-                    ) / SAMPLE_STEP
+                    ) /
+                    SAMPLE_STEP
 
         val colorMask =
             BooleanArray(
@@ -241,7 +249,8 @@ class FrameAnalyzer(
             FloatArray(3)
 
         for (
-        gridY in 0 until gridHeight
+        gridY in
+        0 until gridHeight
         ) {
 
             val y =
@@ -261,7 +270,8 @@ class FrameAnalyzer(
                         rowStride
 
             for (
-            gridX in 0 until gridWidth
+            gridX in
+            0 until gridWidth
             ) {
 
                 val x =
@@ -311,8 +321,11 @@ class FrameAnalyzer(
 
                 val matches =
                     isColorMatch(
-                        pixelHsv = pixelHsv,
-                        targetHsv = targetHsv
+                        pixelHsv =
+                            pixelHsv,
+
+                        targetHsv =
+                            targetHsv
                     )
 
                 if (matches) {
@@ -351,9 +364,14 @@ class FrameAnalyzer(
 
         val largestRegion =
             findLargestConnectedRegion(
-                mask = colorMask,
-                width = gridWidth,
-                height = gridHeight
+                mask =
+                    colorMask,
+
+                width =
+                    gridWidth,
+
+                height =
+                    gridHeight
             )
 
         val rawBoundingBox =
@@ -398,57 +416,59 @@ class FrameAnalyzer(
                 null
             }
 
-        val stableBoundingBox =
+        /*
+         * Stabilize the HSV candidate before sending it
+         * into AI.
+         */
+        val stableCandidateBox =
             stabilizeBoundingBox(
                 rawBoundingBox
             )
-
-        onDetectionResult(
-            ColorDetectionResult(
-                matchPercent =
-                    stableMatchPercent,
-
-                boundingBox =
-                    stableBoundingBox,
-
-                cropRect =
-                    Rect(cropRect),
-
-                rotationDegrees =
-                    image.imageInfo.rotationDegrees
-            )
-        )
-
-        if (
-            stableBoundingBox == null
-        ) {
-
-            if (
-                useAiVerification
-            ) {
-
-                resetVisualSimilarity()
-
-                updateVisualMatchState(
-                    0f
-                )
-
-                onVisualSimilarityCalculated(
-                    0f
-                )
-            }
-
-            return
-        }
 
         if (
             useAiVerification
         ) {
 
-            runAiComparisonIfNeeded(
+            /*
+             * COLOR + PHOTO
+             *
+             * Never draw stableCandidateBox directly.
+             *
+             * AI owns the final decision.
+             */
+            analyzeColorPhotoFusion(
                 image = image,
+                colorMatchPercent =
+                    stableMatchPercent,
                 candidateBox =
-                    stableBoundingBox
+                    stableCandidateBox,
+                cropRect =
+                    cropRect
+            )
+
+        } else {
+
+            /*
+             * COLOR ONLY
+             *
+             * HSV candidate itself is the final result.
+             */
+            onDetectionResult(
+                ColorDetectionResult(
+                    matchPercent =
+                        stableMatchPercent,
+
+                    boundingBox =
+                        stableCandidateBox,
+
+                    cropRect =
+                        Rect(
+                            cropRect
+                        ),
+
+                    rotationDegrees =
+                        image.imageInfo.rotationDegrees
+                )
             )
         }
 
@@ -460,7 +480,9 @@ class FrameAnalyzer(
             Log.d(
                 TAG,
                 """
-                Color target:
+                COLOR SEARCH
+
+                Color:
                 ${selectedColorName ?: "Unknown"}
 
                 Stable color match:
@@ -472,11 +494,346 @@ class FrameAnalyzer(
                     )
                 }%
 
-                Bounding box:
-                ${stableBoundingBox ?: "None"}
+                HSV candidate:
+                ${stableCandidateBox ?: "None"}
+
+                AI verification:
+                $useAiVerification
                 """.trimIndent()
             )
         }
+    }
+
+    // =========================================================
+    // COLOR + PHOTO FUSION
+    // =========================================================
+
+    /*
+     * Architecture:
+     *
+     * HSV
+     *   ↓
+     * candidate proposal
+     *   ↓
+     * MobileNet embedding
+     *   ↓
+     * visual similarity
+     *   ↓
+     * temporal confirmation
+     *   ↓
+     * verified bounding box
+     */
+    private fun analyzeColorPhotoFusion(
+        image: ImageProxy,
+        colorMatchPercent: Float,
+        candidateBox: RectF?,
+        cropRect: Rect
+    ) {
+
+        /*
+         * AI is deliberately slower than HSV.
+         *
+         * HSV keeps tracking candidates between
+         * expensive neural inference passes.
+         */
+        if (
+            frameCount %
+            AI_EVERY_N_FRAMES == 0
+        ) {
+
+            if (
+                candidateBox != null
+            ) {
+
+                runColorPhotoAiComparison(
+                    image = image,
+                    candidateBox =
+                        candidateBox
+                )
+
+            } else {
+
+                handleMissingColorPhotoCandidate()
+            }
+        }
+
+        /*
+         * Critical fusion rule:
+         *
+         * The HSV candidate is NEVER displayed
+         * unless AI has accepted visual evidence.
+         */
+        val displayBoundingBox =
+            if (
+                currentMatchState ==
+                VisualMatchState.SEARCHING
+            ) {
+
+                null
+
+            } else {
+
+                verifiedColorPhotoBoundingBox
+                    ?.let {
+                        RectF(it)
+                    }
+            }
+
+        onDetectionResult(
+            ColorDetectionResult(
+                matchPercent =
+                    colorMatchPercent,
+
+                boundingBox =
+                    displayBoundingBox,
+
+                cropRect =
+                    Rect(
+                        cropRect
+                    ),
+
+                rotationDegrees =
+                    image.imageInfo.rotationDegrees
+            )
+        )
+    }
+
+    private fun runColorPhotoAiComparison(
+        image: ImageProxy,
+        candidateBox: RectF
+    ) {
+
+        val engine =
+            imageSimilarityEngine
+                ?: return
+
+        val reference =
+            referenceEmbedding
+                ?: return
+
+        val oldAiBox =
+            previousAiBoundingBox
+
+        if (
+            oldAiBox != null
+        ) {
+
+            val candidateIou =
+                intersectionOverUnion(
+                    oldAiBox,
+                    candidateBox
+                )
+
+            if (
+                candidateIou <
+                AI_CANDIDATE_RESET_IOU
+            ) {
+
+                /*
+                 * Candidate moved drastically.
+                 *
+                 * Do not blend the new candidate's
+                 * UI score with the old candidate.
+                 */
+                resetVisualSimilarity()
+
+                Log.d(
+                    AI_TAG,
+                    """
+                    COLOR + PHOTO CANDIDATE CHANGED
+
+                    Similarity smoothing reset.
+
+                    IoU:
+                    ${
+                        String.format(
+                            Locale.US,
+                            "%.3f",
+                            candidateIou
+                        )
+                    }
+                    """.trimIndent()
+                )
+            }
+        }
+
+        var candidateBitmap: Bitmap? =
+            null
+
+        try {
+
+            candidateBitmap =
+                createCandidateBitmap(
+                    image = image,
+                    candidateBox =
+                        candidateBox,
+                    paddingRatio =
+                        AI_BOX_PADDING_RATIO
+                )
+
+            if (
+                candidateBitmap == null
+            ) {
+                return
+            }
+
+            val candidateEmbedding =
+                engine
+                    .createEmbeddingFromBitmap(
+                        candidateBitmap
+                    )
+
+            val rawSimilarity =
+                engine
+                    .cosineSimilarity(
+                        reference =
+                            reference,
+
+                        candidate =
+                            candidateEmbedding
+                    )
+                    .coerceIn(
+                        -1f,
+                        1f
+                    )
+
+            /*
+             * Stable score is for UI.
+             */
+            val stableSimilarity =
+                smoothVisualSimilarity(
+                    rawSimilarity
+                )
+
+            /*
+             * Raw score drives decisions.
+             */
+            val matchState =
+                updateVisualMatchState(
+                    rawSimilarity
+                )
+
+            /*
+             * Only update the visible location when
+             * current visual evidence is not weak.
+             *
+             * If one weak scan arrives during a
+             * confirmed match, keep the previous
+             * verified box until the second weak scan.
+             */
+            if (
+                matchState !=
+                VisualMatchState.SEARCHING &&
+                rawSimilarity >=
+                POSSIBLE_MATCH_EXIT_THRESHOLD
+            ) {
+
+                verifiedColorPhotoBoundingBox =
+                    RectF(
+                        candidateBox
+                    )
+            }
+
+            if (
+                matchState ==
+                VisualMatchState.SEARCHING
+            ) {
+
+                verifiedColorPhotoBoundingBox =
+                    null
+            }
+
+            previousAiBoundingBox =
+                RectF(
+                    candidateBox
+                )
+
+            onVisualSimilarityCalculated(
+                stableSimilarity
+            )
+
+            Log.d(
+                AI_TAG,
+                """
+                COLOR + PHOTO FUSION
+
+                Raw visual similarity:
+                ${formatScore(rawSimilarity)}
+
+                Stable visual similarity:
+                ${formatScore(stableSimilarity)}
+
+                Match state:
+                $matchState
+
+                HSV candidate:
+                $candidateBox
+
+                Verified box:
+                ${verifiedColorPhotoBoundingBox ?: "None"}
+                """.trimIndent()
+            )
+
+        } catch (
+            exception: Exception
+        ) {
+
+            Log.e(
+                AI_TAG,
+                "Color + Photo AI comparison failed",
+                exception
+            )
+
+        } finally {
+
+            candidateBitmap
+                ?.recycle()
+        }
+    }
+
+    /*
+     * No HSV candidate is also negative evidence.
+     *
+     * But it is counted only at the AI cadence,
+     * otherwise HSV running every few frames would
+     * destroy the temporal hysteresis too quickly.
+     */
+    private fun handleMissingColorPhotoCandidate() {
+
+        val matchState =
+            updateVisualMatchState(
+                0f
+            )
+
+        if (
+            matchState ==
+            VisualMatchState.SEARCHING
+        ) {
+
+            verifiedColorPhotoBoundingBox =
+                null
+
+            resetVisualSimilarity()
+
+            onVisualSimilarityCalculated(
+                null
+            )
+        }
+
+        Log.d(
+            AI_TAG,
+            """
+            COLOR + PHOTO FUSION
+
+            No HSV candidate.
+
+            Match state:
+            $matchState
+
+            Verified box:
+            ${verifiedColorPhotoBoundingBox ?: "None"}
+            """.trimIndent()
+        )
     }
 
     // =========================================================
@@ -518,15 +875,19 @@ class FrameAnalyzer(
          */
         val coarseRegions =
             buildGlobalSquareRegions(
-                bounds = fullBounds
+                bounds =
+                    fullBounds
             )
 
         val coarseBest =
             findBestVisualRegion(
                 image = image,
-                regions = coarseRegions,
-                engine = engine,
-                reference = reference
+                regions =
+                    coarseRegions,
+                engine =
+                    engine,
+                reference =
+                    reference
             )
 
         if (
@@ -558,15 +919,17 @@ class FrameAnalyzer(
         val fineBest =
             findBestVisualRegion(
                 image = image,
-                regions = refinementRegions,
-                engine = engine,
-                reference = reference
+                regions =
+                    refinementRegions,
+                engine =
+                    engine,
+                reference =
+                    reference
             )
 
         /*
          * A tighter crop can naturally have a slightly
-         * lower embedding similarity because it contains
-         * less context.
+         * lower embedding score because context changes.
          */
         val selectedRegion =
             if (
@@ -590,10 +953,7 @@ class FrameAnalyzer(
             selectedRegion.similarity
 
         /*
-         * If AI jumped to a very different location,
-         * reset only similarity smoothing.
-         *
-         * Match state itself still uses temporal evidence.
+         * Candidate jump detection.
          */
         val oldAiBox =
             previousAiBoundingBox
@@ -602,14 +962,14 @@ class FrameAnalyzer(
             oldAiBox != null
         ) {
 
-            val iou =
+            val candidateIou =
                 intersectionOverUnion(
                     oldAiBox,
                     candidateBox
                 )
 
             if (
-                iou <
+                candidateIou <
                 AI_CANDIDATE_RESET_IOU
             ) {
 
@@ -618,7 +978,7 @@ class FrameAnalyzer(
         }
 
         /*
-         * Smooth score only for UI.
+         * Smoothed score for display.
          */
         val stableSimilarity =
             smoothVisualSimilarity(
@@ -626,12 +986,7 @@ class FrameAnalyzer(
             )
 
         /*
-         * IMPORTANT:
-         *
-         * The state machine uses RAW measurements.
-         *
-         * Otherwise EMA smoothing could make a lost
-         * object remain "confirmed" for too long.
+         * Raw measurement for temporal decisions.
          */
         val previousState =
             currentMatchState
@@ -642,8 +997,7 @@ class FrameAnalyzer(
             )
 
         /*
-         * SEARCHING:
-         * no candidate has enough temporal evidence.
+         * No temporal evidence yet.
          */
         if (
             matchState ==
@@ -663,9 +1017,10 @@ class FrameAnalyzer(
                 ColorDetectionResult(
                     matchPercent = 0f,
                     boundingBox = null,
-                    cropRect = Rect(
-                        cropRect
-                    ),
+                    cropRect =
+                        Rect(
+                            cropRect
+                        ),
                     rotationDegrees =
                         image.imageInfo.rotationDegrees
                 )
@@ -708,12 +1063,8 @@ class FrameAnalyzer(
         }
 
         /*
-         * If we had a CONFIRMED match and only one
-         * weak scan arrived, do not immediately move
-         * the box to an unrelated "best of bad" region.
-         *
-         * Keep the previous localization until a second
-         * weak scan confirms that the object is gone.
+         * One weak scan should not immediately move
+         * an already confirmed box to an unrelated area.
          */
         val keepPreviousBox =
             previousState ==
@@ -756,7 +1107,9 @@ class FrameAnalyzer(
                 boundingBox =
                     finalBoundingBox,
                 cropRect =
-                    Rect(cropRect),
+                    Rect(
+                        cropRect
+                    ),
                 rotationDegrees =
                     image.imageInfo.rotationDegrees
             )
@@ -834,16 +1187,24 @@ class FrameAnalyzer(
 
         val centerXPositions =
             floatArrayOf(
-                bounds.left + half,
+                bounds.left +
+                        half,
+
                 bounds.centerX(),
-                bounds.right - half
+
+                bounds.right -
+                        half
             )
 
         val centerYPositions =
             floatArrayOf(
-                bounds.top + half,
+                bounds.top +
+                        half,
+
                 bounds.centerY(),
-                bounds.bottom - half
+
+                bounds.bottom -
+                        half
             )
 
         val result =
@@ -863,11 +1224,17 @@ class FrameAnalyzer(
 
                 result.add(
                     createSquareRect(
-                        centerX = centerX,
-                        centerY = centerY,
+                        centerX =
+                            centerX,
+
+                        centerY =
+                            centerY,
+
                         requestedSize =
                             squareSize,
-                        bounds = bounds
+
+                        bounds =
+                            bounds
                     )
                 )
             }
@@ -1028,7 +1395,8 @@ class FrameAnalyzer(
             (
                     centerX -
                             half
-                    ).coerceIn(
+                    )
+                .coerceIn(
                     minimumLeft,
                     maximumLeft
                 )
@@ -1037,7 +1405,8 @@ class FrameAnalyzer(
             (
                     centerY -
                             half
-                    ).coerceIn(
+                    )
+                .coerceIn(
                     minimumTop,
                     maximumTop
                 )
@@ -1045,8 +1414,10 @@ class FrameAnalyzer(
         return RectF(
             left,
             top,
-            left + size,
-            top + size
+            left +
+                    size,
+            top +
+                    size
         )
     }
 
@@ -1103,6 +1474,7 @@ class FrameAnalyzer(
                         .cosineSimilarity(
                             reference =
                                 reference,
+
                             candidate =
                                 candidateEmbedding
                         )
@@ -1156,146 +1528,10 @@ class FrameAnalyzer(
         return ScoredRegion(
             rect =
                 region,
+
             similarity =
                 bestSimilarity
         )
-    }
-
-    // =========================================================
-    // COLOR + PHOTO AI VERIFICATION
-    // =========================================================
-
-    private fun runAiComparisonIfNeeded(
-        image: ImageProxy,
-        candidateBox: RectF
-    ) {
-
-        val engine =
-            imageSimilarityEngine
-                ?: return
-
-        val reference =
-            referenceEmbedding
-                ?: return
-
-        if (
-            frameCount %
-            AI_EVERY_N_FRAMES != 0
-        ) {
-            return
-        }
-
-        val previousBox =
-            previousAiBoundingBox
-
-        if (
-            previousBox != null
-        ) {
-
-            val candidateIou =
-                intersectionOverUnion(
-                    previousBox,
-                    candidateBox
-                )
-
-            if (
-                candidateIou <
-                AI_CANDIDATE_RESET_IOU
-            ) {
-
-                resetVisualSimilarity()
-            }
-        }
-
-        var candidateBitmap: Bitmap? =
-            null
-
-        try {
-
-            candidateBitmap =
-                createCandidateBitmap(
-                    image = image,
-                    candidateBox =
-                        candidateBox,
-                    paddingRatio =
-                        AI_BOX_PADDING_RATIO
-                )
-
-            if (
-                candidateBitmap == null
-            ) {
-                return
-            }
-
-            val candidateEmbedding =
-                engine
-                    .createEmbeddingFromBitmap(
-                        candidateBitmap
-                    )
-
-            val rawSimilarity =
-                engine
-                    .cosineSimilarity(
-                        reference =
-                            reference,
-                        candidate =
-                            candidateEmbedding
-                    )
-                    .coerceIn(
-                        -1f,
-                        1f
-                    )
-
-            val stableSimilarity =
-                smoothVisualSimilarity(
-                    rawSimilarity
-                )
-
-            val matchState =
-                updateVisualMatchState(
-                    rawSimilarity
-                )
-
-            previousAiBoundingBox =
-                RectF(
-                    candidateBox
-                )
-
-            onVisualSimilarityCalculated(
-                stableSimilarity
-            )
-
-            Log.d(
-                AI_TAG,
-                """
-                COLOR + PHOTO AI
-
-                Raw visual similarity:
-                ${formatScore(rawSimilarity)}
-
-                Stable visual similarity:
-                ${formatScore(stableSimilarity)}
-
-                Match state:
-                $matchState
-                """.trimIndent()
-            )
-
-        } catch (
-            exception: Exception
-        ) {
-
-            Log.e(
-                AI_TAG,
-                "Candidate AI comparison failed",
-                exception
-            )
-
-        } finally {
-
-            candidateBitmap
-                ?.recycle()
-        }
     }
 
     // =========================================================
@@ -1397,15 +1633,6 @@ class FrameAnalyzer(
 
                     else -> {
 
-                        /*
-                         * Hysteresis zone.
-                         *
-                         * A medium score neither confirms
-                         * nor immediately rejects.
-                         *
-                         * Strong confirmations must remain
-                         * consecutive, so reset this count.
-                         */
                         positiveConfirmationCount =
                             0
 
@@ -1499,7 +1726,12 @@ class FrameAnalyzer(
         negativeConfirmationCount =
             0
 
-        if (changed) {
+        verifiedColorPhotoBoundingBox =
+            null
+
+        if (
+            changed
+        ) {
 
             onMatchStateChanged(
                 currentMatchState
@@ -1740,7 +1972,7 @@ class FrameAnalyzer(
     }
 
     // =========================================================
-    // CLEAR PHOTO RESULT
+    // CLEAR PHOTO-ONLY RESULT
     // =========================================================
 
     private fun clearPhotoOnlyResult(
@@ -1907,14 +2139,14 @@ class FrameAnalyzer(
             return first
         }
 
-        val iou =
+        val candidateIou =
             intersectionOverUnion(
                 previous,
                 currentBox
             )
 
         if (
-            iou <
+            candidateIou <
             SNAP_IOU_THRESHOLD
         ) {
 
@@ -2195,11 +2427,13 @@ class FrameAnalyzer(
                 }
 
                 for (
-                dy in -1..1
+                dy in
+                -1..1
                 ) {
 
                     for (
-                    dx in -1..1
+                    dx in
+                    -1..1
                     ) {
 
                         if (
@@ -2310,7 +2544,7 @@ class FrameAnalyzer(
             targetHsv[2]
 
         /*
-         * White / gray / black.
+         * White / Gray / Black
          */
         if (
             targetSaturation <
@@ -2318,7 +2552,7 @@ class FrameAnalyzer(
         ) {
 
             /*
-             * White.
+             * White
              */
             if (
                 targetValue >
@@ -2334,7 +2568,7 @@ class FrameAnalyzer(
             }
 
             /*
-             * Black.
+             * Black
              */
             if (
                 targetValue <
@@ -2348,7 +2582,7 @@ class FrameAnalyzer(
             }
 
             /*
-             * Gray.
+             * Gray
              */
             return (
                     pixelSaturation <
@@ -2370,6 +2604,7 @@ class FrameAnalyzer(
         val hueDistance =
             min(
                 rawHueDistance,
+
                 360f -
                         rawHueDistance
             )
@@ -2433,7 +2668,7 @@ class FrameAnalyzer(
             "LostLensAI"
 
         /*
-         * HSV.
+         * HSV
          */
         const val SAMPLE_STEP =
             4
@@ -2448,7 +2683,7 @@ class FrameAnalyzer(
             30
 
         /*
-         * Bounding-box smoothing.
+         * Bounding-box stabilization
          */
         const val BOX_SMOOTHING_ALPHA =
             0.28f
@@ -2463,7 +2698,10 @@ class FrameAnalyzer(
             2
 
         /*
-         * Color + photo AI frequency.
+         * Color + Photo AI
+         *
+         * HSV runs frequently.
+         * Neural verification is less frequent.
          */
         const val AI_EVERY_N_FRAMES =
             15
@@ -2472,7 +2710,7 @@ class FrameAnalyzer(
             0.18f
 
         /*
-         * Similarity smoothing.
+         * AI similarity smoothing
          */
         const val AI_SIMILARITY_SMOOTHING_ALPHA =
             0.30f
@@ -2481,24 +2719,14 @@ class FrameAnalyzer(
             0.10f
 
         /*
-         * Photo-only search frequency.
-         *
-         * One scan performs multiple neural inferences,
-         * therefore we intentionally do not run it
-         * on every camera frame.
+         * Photo-only search
          */
         const val PHOTO_ONLY_SCAN_EVERY_N_FRAMES =
             60
 
-        /*
-         * Global square size.
-         */
         const val PHOTO_COARSE_SQUARE_FRACTION =
             0.68f
 
-        /*
-         * Fine search scales.
-         */
         val PHOTO_FINE_SCALE_FACTORS =
             floatArrayOf(
                 0.78f,
@@ -2518,39 +2746,22 @@ class FrameAnalyzer(
          * TEMPORARY MATCH THRESHOLDS
          * =====================================================
          *
-         * These are development values.
-         *
-         * Later we will replace them with calibrated
-         * thresholds from a larger positive/negative dataset.
+         * Development values.
+         * Calibration comes later.
          */
 
-        /*
-         * Enter POSSIBLE_MATCH.
-         */
         const val POSSIBLE_MATCH_ENTER_THRESHOLD =
             0.40f
 
-        /*
-         * Strong evidence.
-         */
         const val MATCH_CONFIRM_THRESHOLD =
             0.50f
 
-        /*
-         * Hysteresis exit threshold.
-         */
         const val POSSIBLE_MATCH_EXIT_THRESHOLD =
             0.32f
 
-        /*
-         * Two consecutive strong scans.
-         */
         const val MATCH_CONFIRMATION_SCANS =
             2
 
-        /*
-         * Two consecutive weak scans.
-         */
         const val MATCH_LOST_SCANS =
             2
     }
