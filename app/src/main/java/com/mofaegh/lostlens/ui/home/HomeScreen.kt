@@ -43,6 +43,7 @@ import com.mofaegh.lostlens.ui.colorpicker.LostLensColor
 import com.mofaegh.lostlens.ui.theme.LostLensTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.LocalUriHandler
 
 @Composable
 fun HomeScreen(
@@ -53,6 +54,8 @@ fun HomeScreen(
     onRemovePhoto: () -> Unit,
     onStartSearch: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
+
     Scaffold(
         modifier = Modifier.fillMaxSize()
     ) { innerPadding ->
@@ -326,7 +329,31 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(26.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Made by Mofaegh · ",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text(
+                    text = "GitHub",
+                    modifier = Modifier.clickable {
+                        uriHandler.openUri(
+                            "https://github.com/mofaegh?tab=repositories"
+                        )
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
