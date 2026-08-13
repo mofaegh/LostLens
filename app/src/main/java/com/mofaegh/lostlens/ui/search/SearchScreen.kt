@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.mofaegh.lostlens.camera.ColorDetectionResult
 import com.mofaegh.lostlens.camera.FrameAnalyzer
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -41,9 +42,12 @@ fun SearchScreen(
     onBack: () -> Unit
 ) {
 
-    var colorMatchPercent by remember {
-        mutableStateOf(0f)
+    var detectionResult by remember {
+        mutableStateOf<ColorDetectionResult?>(null)
     }
+
+    val colorMatchPercent =
+        detectionResult?.matchPercent ?: 0f
 
     Box(
         modifier = Modifier.fillMaxSize()
@@ -53,13 +57,14 @@ fun SearchScreen(
             selectedColorName = selectedColorName,
             selectedColorArgb = selectedColorArgb,
 
-            onColorMatchCalculated = { matchPercent ->
-                colorMatchPercent = matchPercent
+            onDetectionResult = { result ->
+                detectionResult = result
             },
 
             modifier = Modifier.fillMaxSize()
         )
 
+        // Back button
         TextButton(
             onClick = onBack,
             modifier = Modifier
@@ -80,6 +85,7 @@ fun SearchScreen(
             )
         }
 
+        // Search information panel
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -121,6 +127,19 @@ fun SearchScreen(
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 13.sp
                 )
+
+                Text(
+                    text = if (
+                        detectionResult?.boundingBox != null
+                    ) {
+                        "Candidate region detected"
+                    } else {
+                        "Looking for a clear region..."
+                    },
+                    modifier = Modifier.padding(top = 3.dp),
+                    color = Color.White.copy(alpha = 0.70f),
+                    fontSize = 12.sp
+                )
             }
         }
     }
@@ -130,7 +149,7 @@ fun SearchScreen(
 private fun CameraPreview(
     selectedColorName: String?,
     selectedColorArgb: Int?,
-    onColorMatchCalculated: (Float) -> Unit,
+    onDetectionResult: (ColorDetectionResult) -> Unit,
     modifier: Modifier = Modifier
 ) {
 
@@ -138,7 +157,8 @@ private fun CameraPreview(
 
     /*
      * MainActivity is a ComponentActivity,
-     * therefore its context is also a LifecycleOwner.
+     * so the current Activity context
+     * is also a LifecycleOwner.
      */
     val lifecycleOwner =
         context as LifecycleOwner
@@ -202,14 +222,14 @@ private fun CameraPreview(
                 selectedColorName = selectedColorName,
                 selectedColorArgb = selectedColorArgb,
 
-                onColorMatchCalculated = { matchPercent ->
+                onDetectionResult = { result ->
 
                     /*
-                     * Analyzer runs on its own executor.
-                     * UI state is updated on the main thread.
+                     * FrameAnalyzer works on a background thread.
+                     * Compose state must be updated on the main thread.
                      */
                     mainExecutor.execute {
-                        onColorMatchCalculated(matchPercent)
+                        onDetectionResult(result)
                     }
                 }
             )
