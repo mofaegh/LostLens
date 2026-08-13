@@ -10,7 +10,8 @@ import kotlin.math.min
 
 class FrameAnalyzer(
     private val selectedColorName: String?,
-    private val selectedColorArgb: Int?
+    private val selectedColorArgb: Int?,
+    private val onColorMatchCalculated: (Float) -> Unit
 ) : ImageAnalysis.Analyzer {
 
     private var frameCount = 0
@@ -42,14 +43,15 @@ class FrameAnalyzer(
 
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-
-            // ByteBuffer may not always begin at absolute index 0.
             val bufferStart = buffer.position()
 
             var matchedPixels = 0
             var sampledPixels = 0
 
-            // Analyze one pixel out of every 4x4 block.
+            /*
+             * Sample one pixel from each 4x4 area.
+             * This keeps real-time analysis lightweight.
+             */
             val sampleStep = 4
 
             val pixelHsv = FloatArray(3)
@@ -64,18 +66,17 @@ class FrameAnalyzer(
                     val pixelOffset =
                         rowOffset + (x * pixelStride)
 
+                    if (pixelOffset + 3 >= buffer.limit()) {
+                        continue
+                    }
+
                     /*
                      * CameraX RGBA_8888:
-                     *
                      * +0 = Red
                      * +1 = Green
                      * +2 = Blue
                      * +3 = Alpha
                      */
-                    if (pixelOffset + 3 >= buffer.limit()) {
-                        continue
-                    }
-
                     val red =
                         buffer.get(pixelOffset)
                             .toInt() and 0xFF
@@ -110,26 +111,32 @@ class FrameAnalyzer(
 
             val matchPercent =
                 if (sampledPixels > 0) {
+
                     matchedPixels.toFloat() /
                             sampledPixels.toFloat() * 100f
+
                 } else {
+
                     0f
                 }
 
+            /*
+             * Update UI about 6 times per second
+             * instead of on every camera frame.
+             */
+            if (frameCount % 5 == 0) {
+                onColorMatchCalculated(matchPercent)
+            }
+
+            /*
+             * Keep occasional diagnostics in Logcat.
+             */
             if (frameCount % 15 == 0) {
 
                 Log.d(
                     TAG,
                     """
                     Target color: ${selectedColorName ?: "None"}
-                    Hue: ${target[0]}
-                    Saturation: ${target[1]}
-                    Value: ${target[2]}
-
-                    Frame: ${width}x${height}
-                    Pixel stride: $pixelStride
-                    Row stride: $rowStride
-
                     Matched pixels: $matchedPixels
                     Sampled pixels: $sampledPixels
                     Color match: ${
@@ -152,6 +159,11 @@ class FrameAnalyzer(
             )
 
         } finally {
+
+            /*
+             * CameraX requires every ImageProxy
+             * to be released after analysis.
+             */
             image.close()
         }
     }
@@ -169,7 +181,10 @@ class FrameAnalyzer(
         val targetSaturation = targetHsv[1]
         val targetValue = targetHsv[2]
 
-        // Achromatic colors: white / gray / black
+        /*
+         * Hue is unreliable for colors with
+         * very low saturation.
+         */
         if (targetSaturation < 0.15f) {
 
             // White
@@ -195,7 +210,10 @@ class FrameAnalyzer(
                 pixelHue - targetHue
             )
 
-        // Hue is circular: 359° and 1° are close.
+        /*
+         * Hue is circular:
+         * 359° and 1° are only 2° apart.
+         */
         val hueDistance =
             min(
                 rawHueDistance,
