@@ -491,27 +491,63 @@ fun SearchScreen(
             ) {
 
                 if (
-                    selectedColorArgb == null
+                    aiStatus ==
+                    "AI reference ready"
                 ) {
 
-                    Text(
-                        text =
-                            "Choose a color to generate candidates",
+                    if (
+                        visualSimilarity != null
+                    ) {
 
-                        modifier =
-                            Modifier.padding(
-                                top = 3.dp
-                            ),
+                        Text(
+                            text =
+                                String.format(
+                                    Locale.US,
+                                    "Visual similarity: %.3f",
+                                    visualSimilarity
+                                ),
 
-                        color =
-                            Color.White.copy(
-                                alpha = 0.65f
-                            ),
+                            modifier =
+                                Modifier.padding(
+                                    top = 4.dp
+                                ),
 
-                        fontSize =
-                            12.sp
-                    )
+                            color =
+                                Color.White,
 
+                            fontSize =
+                                13.sp,
+
+                            fontWeight =
+                                FontWeight.SemiBold
+                        )
+
+                    } else {
+
+                        Text(
+                            text =
+                                if (
+                                    selectedColorArgb == null
+                                ) {
+                                    "Scanning visually for the reference..."
+                                } else {
+                                    "Waiting for AI candidate comparison..."
+                                },
+
+                            modifier =
+                                Modifier.padding(
+                                    top = 3.dp
+                                ),
+
+                            color =
+                                Color.White.copy(
+                                    alpha = 0.65f
+                                ),
+
+                            fontSize =
+                                12.sp
+                        )
+                    }
                 } else if (
                     visualSimilarity != null
                 ) {

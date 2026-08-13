@@ -28,416 +28,99 @@ class FrameAnalyzer(
 
     private var frameCount = 0
 
-    /*
-     * Bounding-box stabilization state.
-     */
     private var previousBoundingBox: RectF? = null
     private var missedDetections = 0
 
-    /*
-     * Color percentage stabilization state.
-     */
     private var smoothedMatchPercent = 0f
     private var hasSmoothedMatchPercent = false
 
-    /*
-     * AI similarity stabilization state.
-     *
-     * We do NOT want one noisy inference to suddenly
-     * change the similarity score shown to the user.
-     */
     private var smoothedVisualSimilarity = 0f
     private var hasSmoothedVisualSimilarity = false
-
-    /*
-     * Candidate used during the previous AI comparison.
-     *
-     * If the current candidate moves to a completely
-     * different area, it may be a different object.
-     * In that situation the old AI score must not
-     * contaminate the new candidate.
-     */
     private var previousAiBoundingBox: RectF? = null
 
     private val targetHsv: FloatArray? =
         selectedColorArgb?.let { argb ->
-
             FloatArray(3).also { hsv ->
-
-                Color.colorToHSV(
-                    argb,
-                    hsv
-                )
+                Color.colorToHSV(argb, hsv)
             }
         }
 
-    override fun analyze(
-        image: ImageProxy
-    ) {
+    override fun analyze(image: ImageProxy) {
 
         try {
 
             frameCount++
 
-            /*
-             * Current candidate generation still uses
-             * the selected color.
-             *
-             * Photo-only search will be implemented
-             * in a later stage.
-             */
-            val target =
-                targetHsv ?: return
+            val hasColor =
+                targetHsv != null
 
-            /*
-             * HSV + connected-component analysis
-             * does not need to run on every frame.
-             */
-            if (
-                frameCount %
-                ANALYZE_EVERY_N_FRAMES != 0
-            ) {
-                return
-            }
+            val hasReference =
+                imageSimilarityEngine != null &&
+                        referenceEmbedding != null
 
-            val plane =
-                image.planes.firstOrNull()
-                    ?: return
+            when {
 
-            val buffer =
-                plane.buffer
-
-            val pixelStride =
-                plane.pixelStride
-
-            val rowStride =
-                plane.rowStride
-
-            val bufferStart =
-                buffer.position()
-
-            val cropRect =
-                image.cropRect
-
-            val cropWidth =
-                cropRect.width()
-
-            val cropHeight =
-                cropRect.height()
-
-            if (
-                cropWidth <= 0 ||
-                cropHeight <= 0
-            ) {
-                return
-            }
-
-            /*
-             * Create sampled binary mask.
-             */
-            val gridWidth =
-                (
-                        cropWidth +
-                                SAMPLE_STEP - 1
-                        ) / SAMPLE_STEP
-
-            val gridHeight =
-                (
-                        cropHeight +
-                                SAMPLE_STEP - 1
-                        ) / SAMPLE_STEP
-
-            val colorMask =
-                BooleanArray(
-                    gridWidth *
-                            gridHeight
-                )
-
-            var matchedPixels = 0
-            var sampledPixels = 0
-
-            val pixelHsv =
-                FloatArray(3)
-
-            /*
-             * Build HSV color mask.
-             */
-            for (
-            gridY in
-            0 until gridHeight
-            ) {
-
-                val y =
-                    cropRect.top +
-                            gridY * SAMPLE_STEP
-
-                if (
-                    y >= cropRect.bottom
-                ) {
-                    continue
-                }
-
-                val rowOffset =
-                    bufferStart +
-                            y * rowStride
-
-                for (
-                gridX in
-                0 until gridWidth
-                ) {
-
-                    val x =
-                        cropRect.left +
-                                gridX * SAMPLE_STEP
+                /*
+                 * MODE 1 / MODE 3
+                 *
+                 * Color only
+                 * or
+                 * Color + reference photo
+                 */
+                hasColor -> {
 
                     if (
-                        x >= cropRect.right
+                        frameCount %
+                        ANALYZE_EVERY_N_FRAMES != 0
                     ) {
-                        continue
+                        return
                     }
 
-                    val pixelOffset =
-                        rowOffset +
-                                x * pixelStride
-
-                    if (
-                        pixelOffset + 3 >=
-                        buffer.limit()
-                    ) {
-                        continue
-                    }
-
-                    /*
-                     * CameraX RGBA_8888
-                     *
-                     * +0 = Red
-                     * +1 = Green
-                     * +2 = Blue
-                     * +3 = Alpha
-                     */
-                    val red =
-                        buffer.get(
-                            pixelOffset
-                        ).toInt() and 0xFF
-
-                    val green =
-                        buffer.get(
-                            pixelOffset + 1
-                        ).toInt() and 0xFF
-
-                    val blue =
-                        buffer.get(
-                            pixelOffset + 2
-                        ).toInt() and 0xFF
-
-                    Color.RGBToHSV(
-                        red,
-                        green,
-                        blue,
-                        pixelHsv
+                    analyzeColorCandidate(
+                        image = image,
+                        targetHsv = targetHsv!!,
+                        useAiVerification = hasReference
                     )
+                }
 
-                    val matches =
-                        isColorMatch(
-                            pixelHsv = pixelHsv,
-                            targetHsv = target
-                        )
+                /*
+                 * MODE 2
+                 *
+                 * Reference photo only.
+                 *
+                 * No color is required.
+                 */
+                hasReference -> {
 
-                    if (matches) {
-
-                        colorMask[
-                            gridY *
-                                    gridWidth +
-                                    gridX
-                        ] = true
-
-                        matchedPixels++
+                    if (
+                        frameCount %
+                        PHOTO_ONLY_SCAN_EVERY_N_FRAMES != 0
+                    ) {
+                        return
                     }
 
-                    sampledPixels++
-                }
-            }
-
-            /*
-             * Raw HSV percentage.
-             */
-            val rawMatchPercent =
-                if (
-                    sampledPixels > 0
-                ) {
-
-                    matchedPixels.toFloat() /
-                            sampledPixels.toFloat() *
-                            100f
-
-                } else {
-
-                    0f
+                    analyzePhotoOnly(
+                        image
+                    )
                 }
 
-            /*
-             * Stabilized HSV percentage.
-             */
-            val stableMatchPercent =
-                smoothMatchPercent(
-                    rawMatchPercent
-                )
+                else -> {
 
-            /*
-             * Find largest connected matching region.
-             */
-            val largestRegion =
-                findLargestConnectedRegion(
-                    mask = colorMask,
-                    width = gridWidth,
-                    height = gridHeight
-                )
-
-            /*
-             * Raw candidate bounding box.
-             */
-            val rawBoundingBox =
-                if (
-                    largestRegion != null &&
-                    largestRegion.pixelCount >=
-                    MIN_REGION_SAMPLES
-                ) {
-
-                    RectF(
-                        cropRect.left +
-                                largestRegion.minX *
-                                SAMPLE_STEP.toFloat(),
-
-                        cropRect.top +
-                                largestRegion.minY *
-                                SAMPLE_STEP.toFloat(),
-
-                        min(
-                            cropRect.right.toFloat(),
-
-                            cropRect.left +
-                                    (
-                                            largestRegion.maxX + 1
-                                            ) *
-                                    SAMPLE_STEP.toFloat()
-                        ),
-
-                        min(
-                            cropRect.bottom.toFloat(),
-
-                            cropRect.top +
-                                    (
-                                            largestRegion.maxY + 1
-                                            ) *
-                                    SAMPLE_STEP.toFloat()
+                    onDetectionResult(
+                        ColorDetectionResult(
+                            matchPercent = 0f,
+                            boundingBox = null,
+                            cropRect = Rect(image.cropRect),
+                            rotationDegrees =
+                                image.imageInfo.rotationDegrees
                         )
                     )
 
-                } else {
-
-                    null
+                    onVisualSimilarityCalculated(null)
                 }
-
-            /*
-             * Smooth candidate position.
-             */
-            val stableBoundingBox =
-                stabilizeBoundingBox(
-                    rawBoundingBox
-                )
-
-            val result =
-                ColorDetectionResult(
-                    matchPercent =
-                        stableMatchPercent,
-
-                    boundingBox =
-                        stableBoundingBox,
-
-                    cropRect =
-                        Rect(cropRect),
-
-                    rotationDegrees =
-                        image.imageInfo
-                            .rotationDegrees
-                )
-
-            onDetectionResult(
-                result
-            )
-
-            /*
-             * Candidate disappeared.
-             *
-             * Do not keep showing the AI score
-             * of an object that is no longer present.
-             */
-            if (
-                stableBoundingBox == null
-            ) {
-
-                resetVisualSimilarity()
-
-                onVisualSimilarityCalculated(
-                    null
-                )
-
-            } else {
-
-                runAiComparisonIfNeeded(
-                    image = image,
-                    candidateBox =
-                        stableBoundingBox
-                )
             }
 
-            /*
-             * Diagnostic CV logs.
-             */
-            if (
-                frameCount %
-                LOG_EVERY_N_FRAMES == 0
-            ) {
-
-                Log.d(
-                    TAG,
-                    """
-                    Target:
-                    ${selectedColorName ?: "None"}
-
-                    Raw color match:
-                    ${
-                        String.format(
-                            Locale.US,
-                            "%.2f",
-                            rawMatchPercent
-                        )
-                    }%
-
-                    Stable color match:
-                    ${
-                        String.format(
-                            Locale.US,
-                            "%.2f",
-                            stableMatchPercent
-                        )
-                    }%
-
-                    Region samples:
-                    ${largestRegion?.pixelCount ?: 0}
-
-                    Raw bounding box:
-                    ${rawBoundingBox ?: "None"}
-
-                    Stable bounding box:
-                    ${stableBoundingBox ?: "None"}
-                    """.trimIndent()
-                )
-            }
-
-        } catch (
-            exception: Exception
-        ) {
+        } catch (exception: Exception) {
 
             Log.e(
                 TAG,
@@ -452,10 +135,600 @@ class FrameAnalyzer(
     }
 
     /*
-     * Run MobileNet only occasionally.
+     * ---------------------------------------------------------
+     * COLOR-BASED CANDIDATE GENERATION
+     * ---------------------------------------------------------
+     */
+    private fun analyzeColorCandidate(
+        image: ImageProxy,
+        targetHsv: FloatArray,
+        useAiVerification: Boolean
+    ) {
+
+        val plane =
+            image.planes.firstOrNull()
+                ?: return
+
+        val buffer =
+            plane.buffer
+
+        val pixelStride =
+            plane.pixelStride
+
+        val rowStride =
+            plane.rowStride
+
+        val bufferStart =
+            buffer.position()
+
+        val cropRect =
+            image.cropRect
+
+        val cropWidth =
+            cropRect.width()
+
+        val cropHeight =
+            cropRect.height()
+
+        if (
+            cropWidth <= 0 ||
+            cropHeight <= 0
+        ) {
+            return
+        }
+
+        val gridWidth =
+            (
+                    cropWidth +
+                            SAMPLE_STEP - 1
+                    ) / SAMPLE_STEP
+
+        val gridHeight =
+            (
+                    cropHeight +
+                            SAMPLE_STEP - 1
+                    ) / SAMPLE_STEP
+
+        val colorMask =
+            BooleanArray(
+                gridWidth * gridHeight
+            )
+
+        var matchedPixels = 0
+        var sampledPixels = 0
+
+        val pixelHsv =
+            FloatArray(3)
+
+        for (
+        gridY in 0 until gridHeight
+        ) {
+
+            val y =
+                cropRect.top +
+                        gridY * SAMPLE_STEP
+
+            if (
+                y >= cropRect.bottom
+            ) {
+                continue
+            }
+
+            val rowOffset =
+                bufferStart +
+                        y * rowStride
+
+            for (
+            gridX in 0 until gridWidth
+            ) {
+
+                val x =
+                    cropRect.left +
+                            gridX * SAMPLE_STEP
+
+                if (
+                    x >= cropRect.right
+                ) {
+                    continue
+                }
+
+                val pixelOffset =
+                    rowOffset +
+                            x * pixelStride
+
+                if (
+                    pixelOffset + 3 >=
+                    buffer.limit()
+                ) {
+                    continue
+                }
+
+                val red =
+                    buffer.get(
+                        pixelOffset
+                    ).toInt() and 0xFF
+
+                val green =
+                    buffer.get(
+                        pixelOffset + 1
+                    ).toInt() and 0xFF
+
+                val blue =
+                    buffer.get(
+                        pixelOffset + 2
+                    ).toInt() and 0xFF
+
+                Color.RGBToHSV(
+                    red,
+                    green,
+                    blue,
+                    pixelHsv
+                )
+
+                val matches =
+                    isColorMatch(
+                        pixelHsv,
+                        targetHsv
+                    )
+
+                if (matches) {
+
+                    colorMask[
+                        gridY *
+                                gridWidth +
+                                gridX
+                    ] = true
+
+                    matchedPixels++
+                }
+
+                sampledPixels++
+            }
+        }
+
+        val rawMatchPercent =
+            if (
+                sampledPixels > 0
+            ) {
+
+                matchedPixels.toFloat() /
+                        sampledPixels.toFloat() *
+                        100f
+
+            } else {
+
+                0f
+            }
+
+        val stableMatchPercent =
+            smoothMatchPercent(
+                rawMatchPercent
+            )
+
+        val largestRegion =
+            findLargestConnectedRegion(
+                mask = colorMask,
+                width = gridWidth,
+                height = gridHeight
+            )
+
+        val rawBoundingBox =
+            if (
+                largestRegion != null &&
+                largestRegion.pixelCount >=
+                MIN_REGION_SAMPLES
+            ) {
+
+                RectF(
+                    cropRect.left +
+                            largestRegion.minX *
+                            SAMPLE_STEP.toFloat(),
+
+                    cropRect.top +
+                            largestRegion.minY *
+                            SAMPLE_STEP.toFloat(),
+
+                    min(
+                        cropRect.right.toFloat(),
+
+                        cropRect.left +
+                                (
+                                        largestRegion.maxX + 1
+                                        ) *
+                                SAMPLE_STEP.toFloat()
+                    ),
+
+                    min(
+                        cropRect.bottom.toFloat(),
+
+                        cropRect.top +
+                                (
+                                        largestRegion.maxY + 1
+                                        ) *
+                                SAMPLE_STEP.toFloat()
+                    )
+                )
+
+            } else {
+
+                null
+            }
+
+        val stableBoundingBox =
+            stabilizeBoundingBox(
+                rawBoundingBox
+            )
+
+        onDetectionResult(
+            ColorDetectionResult(
+                matchPercent =
+                    stableMatchPercent,
+
+                boundingBox =
+                    stableBoundingBox,
+
+                cropRect =
+                    Rect(cropRect),
+
+                rotationDegrees =
+                    image.imageInfo.rotationDegrees
+            )
+        )
+
+        if (
+            stableBoundingBox == null
+        ) {
+
+            if (useAiVerification) {
+                resetVisualSimilarity()
+                onVisualSimilarityCalculated(null)
+            }
+
+            return
+        }
+
+        if (useAiVerification) {
+
+            runAiComparisonIfNeeded(
+                image = image,
+                candidateBox =
+                    stableBoundingBox
+            )
+        }
+    }
+
+    /*
+     * ---------------------------------------------------------
+     * PHOTO-ONLY VISUAL SEARCH
+     * ---------------------------------------------------------
      *
-     * Neural inference is substantially heavier
-     * than HSV matching.
+     * This mode does NOT require a selected color.
+     *
+     * The visible frame is divided into overlapping
+     * candidate windows. Each candidate is embedded
+     * and compared against the reference photo.
+     */
+    private fun analyzePhotoOnly(
+        image: ImageProxy
+    ) {
+
+        val engine =
+            imageSimilarityEngine
+                ?: return
+
+        val reference =
+            referenceEmbedding
+                ?: return
+
+        val cropRect =
+            image.cropRect
+
+        if (
+            cropRect.width() <= 0 ||
+            cropRect.height() <= 0
+        ) {
+            return
+        }
+
+        val regions =
+            buildPhotoOnlyRegions(
+                cropRect
+            )
+
+        var bestBox: RectF? = null
+        var bestSimilarity =
+            Float.NEGATIVE_INFINITY
+
+        for (region in regions) {
+
+            var bitmap: Bitmap? = null
+
+            try {
+
+                bitmap =
+                    createCandidateBitmap(
+                        image = image,
+                        candidateBox = region,
+                        paddingRatio = 0f
+                    )
+
+                if (
+                    bitmap == null
+                ) {
+                    continue
+                }
+
+                val candidateEmbedding =
+                    engine
+                        .createEmbeddingFromBitmap(
+                            bitmap
+                        )
+
+                val similarity =
+                    engine
+                        .cosineSimilarity(
+                            reference = reference,
+                            candidate =
+                                candidateEmbedding
+                        )
+                        .coerceIn(
+                            -1f,
+                            1f
+                        )
+
+                if (
+                    similarity >
+                    bestSimilarity
+                ) {
+
+                    bestSimilarity =
+                        similarity
+
+                    bestBox =
+                        RectF(region)
+                }
+
+            } catch (
+                exception: Exception
+            ) {
+
+                Log.e(
+                    AI_TAG,
+                    "Photo-only candidate failed",
+                    exception
+                )
+
+            } finally {
+
+                bitmap?.recycle()
+            }
+        }
+
+        if (
+            bestBox == null ||
+            bestSimilarity ==
+            Float.NEGATIVE_INFINITY
+        ) {
+
+            resetVisualSimilarity()
+
+            onDetectionResult(
+                ColorDetectionResult(
+                    matchPercent = 0f,
+                    boundingBox = null,
+                    cropRect = Rect(cropRect),
+                    rotationDegrees =
+                        image.imageInfo.rotationDegrees
+                )
+            )
+
+            onVisualSimilarityCalculated(null)
+
+            return
+        }
+
+        /*
+         * Stabilize the window selected by AI.
+         */
+        val stableBox =
+            stabilizeBoundingBox(
+                bestBox
+            )
+
+        /*
+         * If AI suddenly jumps to a different
+         * part of the image, reset previous score.
+         */
+        val previousAiBox =
+            previousAiBoundingBox
+
+        if (
+            previousAiBox != null &&
+            stableBox != null
+        ) {
+
+            val iou =
+                intersectionOverUnion(
+                    previousAiBox,
+                    stableBox
+                )
+
+            if (
+                iou <
+                AI_CANDIDATE_RESET_IOU
+            ) {
+
+                resetVisualSimilarity()
+            }
+        }
+
+        val stableSimilarity =
+            smoothVisualSimilarity(
+                bestSimilarity
+            )
+
+        previousAiBoundingBox =
+            stableBox?.let {
+                RectF(it)
+            }
+
+        onDetectionResult(
+            ColorDetectionResult(
+                matchPercent = 0f,
+                boundingBox = stableBox,
+                cropRect = Rect(cropRect),
+                rotationDegrees =
+                    image.imageInfo.rotationDegrees
+            )
+        )
+
+        onVisualSimilarityCalculated(
+            stableSimilarity
+        )
+
+        Log.d(
+            AI_TAG,
+            """
+            PHOTO-ONLY SEARCH
+
+            Best raw similarity: ${
+                String.format(
+                    Locale.US,
+                    "%.4f",
+                    bestSimilarity
+                )
+            }
+
+            Stable similarity: ${
+                String.format(
+                    Locale.US,
+                    "%.4f",
+                    stableSimilarity
+                )
+            }
+
+            Best region:
+            $bestBox
+            """.trimIndent()
+        )
+    }
+
+    /*
+     * 3 x 3 overlapping search regions.
+     *
+     * Each region covers roughly half
+     * the visible crop.
+     */
+    private fun buildPhotoOnlyRegions(
+        cropRect: Rect
+    ): List<RectF> {
+
+        val result =
+            mutableListOf<RectF>()
+
+        val cropWidth =
+            cropRect.width()
+                .toFloat()
+
+        val cropHeight =
+            cropRect.height()
+                .toFloat()
+
+        val windowWidth =
+            cropWidth *
+                    PHOTO_WINDOW_SIZE
+
+        val windowHeight =
+            cropHeight *
+                    PHOTO_WINDOW_SIZE
+
+        val halfWidth =
+            windowWidth / 2f
+
+        val halfHeight =
+            windowHeight / 2f
+
+        val centers =
+            floatArrayOf(
+                0.25f,
+                0.50f,
+                0.75f
+            )
+
+        for (
+        centerYFraction in centers
+        ) {
+
+            for (
+            centerXFraction in centers
+            ) {
+
+                val centerX =
+                    cropRect.left +
+                            cropWidth *
+                            centerXFraction
+
+                val centerY =
+                    cropRect.top +
+                            cropHeight *
+                            centerYFraction
+
+                val left =
+                    (
+                            centerX -
+                                    halfWidth
+                            ).coerceAtLeast(
+                            cropRect.left.toFloat()
+                        )
+
+                val top =
+                    (
+                            centerY -
+                                    halfHeight
+                            ).coerceAtLeast(
+                            cropRect.top.toFloat()
+                        )
+
+                val right =
+                    (
+                            centerX +
+                                    halfWidth
+                            ).coerceAtMost(
+                            cropRect.right.toFloat()
+                        )
+
+                val bottom =
+                    (
+                            centerY +
+                                    halfHeight
+                            ).coerceAtMost(
+                            cropRect.bottom.toFloat()
+                        )
+
+                if (
+                    right > left &&
+                    bottom > top
+                ) {
+
+                    result.add(
+                        RectF(
+                            left,
+                            top,
+                            right,
+                            bottom
+                        )
+                    )
+                }
+            }
+        }
+
+        return result
+    }
+
+    /*
+     * ---------------------------------------------------------
+     * COLOR + PHOTO AI VERIFICATION
+     * ---------------------------------------------------------
      */
     private fun runAiComparisonIfNeeded(
         image: ImageProxy,
@@ -477,11 +750,6 @@ class FrameAnalyzer(
             return
         }
 
-        /*
-         * Before mixing the new similarity with
-         * previous scores, check whether this is
-         * probably still the same candidate.
-         */
         val previousAiBox =
             previousAiBoundingBox
 
@@ -495,35 +763,12 @@ class FrameAnalyzer(
                     candidateBox
                 )
 
-            /*
-             * Almost no overlap means that the
-             * dominant candidate probably changed.
-             *
-             * Example:
-             * case leaves the frame and scissors
-             * becomes the largest red object.
-             */
             if (
                 candidateIou <
                 AI_CANDIDATE_RESET_IOU
             ) {
 
                 resetVisualSimilarity()
-
-                Log.d(
-                    AI_TAG,
-                    """
-                    AI candidate changed.
-                    Similarity history reset.
-                    IoU: ${
-                        String.format(
-                            Locale.US,
-                            "%.3f",
-                            candidateIou
-                        )
-                    }
-                    """.trimIndent()
-                )
             }
         }
 
@@ -536,7 +781,9 @@ class FrameAnalyzer(
                 createCandidateBitmap(
                     image = image,
                     candidateBox =
-                        candidateBox
+                        candidateBox,
+                    paddingRatio =
+                        AI_BOX_PADDING_RATIO
                 )
 
             if (
@@ -545,18 +792,12 @@ class FrameAnalyzer(
                 return
             }
 
-            /*
-             * Candidate -> 1024-D embedding.
-             */
             val candidateEmbedding =
                 engine
                     .createEmbeddingFromBitmap(
                         candidateBitmap
                     )
 
-            /*
-             * Raw cosine similarity.
-             */
             val rawSimilarity =
                 engine
                     .cosineSimilarity(
@@ -571,26 +812,16 @@ class FrameAnalyzer(
                         1f
                     )
 
-            /*
-             * Multi-frame stable similarity.
-             */
             val stableSimilarity =
                 smoothVisualSimilarity(
                     rawSimilarity
                 )
 
-            /*
-             * Save the candidate that produced
-             * this AI measurement.
-             */
             previousAiBoundingBox =
                 RectF(
                     candidateBox
                 )
 
-            /*
-             * UI only receives stable value.
-             */
             onVisualSimilarityCalculated(
                 stableSimilarity
             )
@@ -628,74 +859,19 @@ class FrameAnalyzer(
 
         } finally {
 
-            candidateBitmap
-                ?.recycle()
+            candidateBitmap?.recycle()
         }
     }
 
     /*
-     * Exponential Moving Average for AI score.
-     *
-     * stable =
-     * previous + alpha * (new - previous)
-     *
-     * A low alpha rejects sudden noisy changes.
-     */
-    private fun smoothVisualSimilarity(
-        currentSimilarity: Float
-    ): Float {
-
-        if (
-            !hasSmoothedVisualSimilarity
-        ) {
-
-            smoothedVisualSimilarity =
-                currentSimilarity
-
-            hasSmoothedVisualSimilarity =
-                true
-
-            return smoothedVisualSimilarity
-        }
-
-        smoothedVisualSimilarity =
-            lerp(
-                start =
-                    smoothedVisualSimilarity,
-
-                end =
-                    currentSimilarity,
-
-                amount =
-                    AI_SIMILARITY_SMOOTHING_ALPHA
-            )
-
-        return smoothedVisualSimilarity
-    }
-
-    private fun resetVisualSimilarity() {
-
-        smoothedVisualSimilarity =
-            0f
-
-        hasSmoothedVisualSimilarity =
-            false
-
-        previousAiBoundingBox =
-            null
-    }
-
-    /*
-     * Candidate crop used by MobileNet.
-     *
-     * Padding is intentional because HSV often
-     * detects only the colored part of an object.
-     * MobileNet should see some surrounding shape
-     * and structure as well.
+     * ---------------------------------------------------------
+     * CAMERA FRAME -> BITMAP
+     * ---------------------------------------------------------
      */
     private fun createCandidateBitmap(
         image: ImageProxy,
-        candidateBox: RectF
+        candidateBox: RectF,
+        paddingRatio: Float
     ): Bitmap? {
 
         val plane =
@@ -707,17 +883,16 @@ class FrameAnalyzer(
 
         val paddingX =
             candidateBox.width() *
-                    AI_BOX_PADDING_RATIO
+                    paddingRatio
 
         val paddingY =
             candidateBox.height() *
-                    AI_BOX_PADDING_RATIO
+                    paddingRatio
 
         val left =
             floor(
                 max(
                     cropRect.left.toFloat(),
-
                     candidateBox.left -
                             paddingX
                 )
@@ -732,7 +907,6 @@ class FrameAnalyzer(
             floor(
                 max(
                     cropRect.top.toFloat(),
-
                     candidateBox.top -
                             paddingY
                 )
@@ -747,7 +921,6 @@ class FrameAnalyzer(
             ceil(
                 min(
                     cropRect.right.toFloat(),
-
                     candidateBox.right +
                             paddingX
                 )
@@ -762,7 +935,6 @@ class FrameAnalyzer(
             ceil(
                 min(
                     cropRect.bottom.toFloat(),
-
                     candidateBox.bottom +
                             paddingY
                 )
@@ -884,12 +1056,10 @@ class FrameAnalyzer(
             return rawBitmap
         }
 
-        val rotationMatrix =
+        val matrix =
             Matrix().apply {
-
                 postRotate(
-                    rotationDegrees
-                        .toFloat()
+                    rotationDegrees.toFloat()
                 )
             }
 
@@ -900,19 +1070,51 @@ class FrameAnalyzer(
                 0,
                 rawBitmap.width,
                 rawBitmap.height,
-                rotationMatrix,
+                matrix,
                 true
             )
 
         if (
-            rotatedBitmap !==
-            rawBitmap
+            rotatedBitmap !== rawBitmap
         ) {
-
             rawBitmap.recycle()
         }
 
         return rotatedBitmap
+    }
+
+    private fun smoothVisualSimilarity(
+        currentSimilarity: Float
+    ): Float {
+
+        if (
+            !hasSmoothedVisualSimilarity
+        ) {
+
+            smoothedVisualSimilarity =
+                currentSimilarity
+
+            hasSmoothedVisualSimilarity =
+                true
+
+            return currentSimilarity
+        }
+
+        smoothedVisualSimilarity =
+            lerp(
+                smoothedVisualSimilarity,
+                currentSimilarity,
+                AI_SIMILARITY_SMOOTHING_ALPHA
+            )
+
+        return smoothedVisualSimilarity
+    }
+
+    private fun resetVisualSimilarity() {
+
+        smoothedVisualSimilarity = 0f
+        hasSmoothedVisualSimilarity = false
+        previousAiBoundingBox = null
     }
 
     private fun stabilizeBoundingBox(
@@ -925,10 +1127,6 @@ class FrameAnalyzer(
 
             missedDetections++
 
-            /*
-             * Keep box for a few missed frames
-             * to prevent visible blinking.
-             */
             if (
                 missedDetections <=
                 MAX_MISSED_DETECTIONS
@@ -940,14 +1138,12 @@ class FrameAnalyzer(
                     }
             }
 
-            previousBoundingBox =
-                null
+            previousBoundingBox = null
 
             return null
         }
 
-        missedDetections =
-            0
+        missedDetections = 0
 
         val previous =
             previousBoundingBox
@@ -975,11 +1171,6 @@ class FrameAnalyzer(
                 currentBox
             )
 
-        /*
-         * Candidate jumped to a very different
-         * location. Snap rather than slowly
-         * animating the old box toward it.
-         */
         if (
             iou <
             SNAP_IOU_THRESHOLD
@@ -1047,7 +1238,7 @@ class FrameAnalyzer(
             hasSmoothedMatchPercent =
                 true
 
-            return smoothedMatchPercent
+            return currentPercent
         }
 
         smoothedMatchPercent =
@@ -1065,52 +1256,47 @@ class FrameAnalyzer(
         second: RectF
     ): Float {
 
-        val intersectionLeft =
+        val left =
             max(
                 first.left,
                 second.left
             )
 
-        val intersectionTop =
+        val top =
             max(
                 first.top,
                 second.top
             )
 
-        val intersectionRight =
+        val right =
             min(
                 first.right,
                 second.right
             )
 
-        val intersectionBottom =
+        val bottom =
             min(
                 first.bottom,
                 second.bottom
             )
 
-        val intersectionWidth =
+        val width =
             max(
                 0f,
-
-                intersectionRight -
-                        intersectionLeft
+                right - left
             )
 
-        val intersectionHeight =
+        val height =
             max(
                 0f,
-
-                intersectionBottom -
-                        intersectionTop
+                bottom - top
             )
 
-        val intersectionArea =
-            intersectionWidth *
-                    intersectionHeight
+        val intersection =
+            width * height
 
         if (
-            intersectionArea <= 0f
+            intersection <= 0f
         ) {
             return 0f
         }
@@ -1135,19 +1321,18 @@ class FrameAnalyzer(
                         second.height()
                     )
 
-        val unionArea =
+        val union =
             firstArea +
                     secondArea -
-                    intersectionArea
+                    intersection
 
-        if (
-            unionArea <= 0f
+        return if (
+            union > 0f
         ) {
-            return 0f
+            intersection / union
+        } else {
+            0f
         }
-
-        return intersectionArea /
-                unionArea
     }
 
     private fun lerp(
@@ -1201,11 +1386,8 @@ class FrameAnalyzer(
                 continue
             }
 
-            var queueStart =
-                0
-
-            var queueEnd =
-                0
+            var queueStart = 0
+            var queueEnd = 0
 
             queue[
                 queueEnd++
@@ -1217,24 +1399,14 @@ class FrameAnalyzer(
             ] =
                 true
 
-            var pixelCount =
-                0
+            var pixelCount = 0
 
-            var minX =
-                width
+            var minX = width
+            var minY = height
 
-            var minY =
-                height
+            var maxX = 0
+            var maxY = 0
 
-            var maxX =
-                0
-
-            var maxY =
-                0
-
-            /*
-             * 8-connected BFS flood fill.
-             */
             while (
                 queueStart <
                 queueEnd
@@ -1367,16 +1539,11 @@ class FrameAnalyzer(
         val targetValue =
             targetHsv[2]
 
-        /*
-         * Hue has little meaning for
-         * white / gray / black.
-         */
         if (
             targetSaturation <
             0.15f
         ) {
 
-            // White
             if (
                 targetValue >
                 0.80f
@@ -1390,7 +1557,6 @@ class FrameAnalyzer(
                         )
             }
 
-            // Black
             if (
                 targetValue <
                 0.25f
@@ -1402,7 +1568,6 @@ class FrameAnalyzer(
                         )
             }
 
-            // Gray
             return (
                     pixelSaturation <
                             0.25f &&
@@ -1414,9 +1579,6 @@ class FrameAnalyzer(
                     )
         }
 
-        /*
-         * Hue is circular.
-         */
         val rawHueDistance =
             abs(
                 pixelHue -
@@ -1426,7 +1588,6 @@ class FrameAnalyzer(
         val hueDistance =
             min(
                 rawHueDistance,
-
                 360f -
                         rawHueDistance
             )
@@ -1466,81 +1627,51 @@ class FrameAnalyzer(
         private const val AI_TAG =
             "LostLensAI"
 
-        /*
-         * Sample one pixel from each 4x4 block.
-         */
         const val SAMPLE_STEP =
             4
 
-        /*
-         * HSV region analysis frequency.
-         */
         const val ANALYZE_EVERY_N_FRAMES =
             3
 
-        /*
-         * Reject tiny HSV components.
-         */
         const val MIN_REGION_SAMPLES =
             12
 
-        /*
-         * Bounding-box smoothing.
-         */
         const val BOX_SMOOTHING_ALPHA =
             0.28f
 
-        /*
-         * Color percentage smoothing.
-         */
         const val MATCH_SMOOTHING_ALPHA =
             0.25f
 
-        /*
-         * Bounding boxes with almost no overlap
-         * are considered a new position.
-         */
         const val SNAP_IOU_THRESHOLD =
             0.08f
 
         const val MAX_MISSED_DETECTIONS =
             2
 
-        const val LOG_EVERY_N_FRAMES =
-            15
-
-        /*
-         * MobileNet inference frequency.
-         *
-         * ~2 times / second on a 30 fps stream.
-         */
         const val AI_EVERY_N_FRAMES =
             15
 
-        /*
-         * AI crop padding around HSV candidate.
-         */
         const val AI_BOX_PADDING_RATIO =
             0.18f
 
-        /*
-         * EMA smoothing for cosine similarity.
-         *
-         * Smaller:
-         * smoother, slower reaction.
-         *
-         * Larger:
-         * faster, more jitter.
-         */
         const val AI_SIMILARITY_SMOOTHING_ALPHA =
             0.30f
 
-        /*
-         * If the AI candidate suddenly moves
-         * somewhere else, forget the previous
-         * similarity history.
-         */
         const val AI_CANDIDATE_RESET_IOU =
             0.10f
+
+        /*
+         * Photo-only scanning is intentionally
+         * slower because one scan performs
+         * multiple MobileNet inferences.
+         */
+        const val PHOTO_ONLY_SCAN_EVERY_N_FRAMES =
+            30
+
+        /*
+         * 50% x 50% overlapping windows.
+         */
+        const val PHOTO_WINDOW_SIZE =
+            0.50f
     }
 }
