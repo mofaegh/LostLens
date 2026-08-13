@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.mofaegh.lostlens.ui.colorpicker.ColorPickerSheet
@@ -75,6 +76,9 @@ fun LostLensApp() {
     if (isSearching) {
 
         SearchScreen(
+            selectedColorName = selectedColor?.name,
+            selectedColorArgb = selectedColor?.color?.toArgb(),
+
             onBack = {
                 isSearching = false
             }

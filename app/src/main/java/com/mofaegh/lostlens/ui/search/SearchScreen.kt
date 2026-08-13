@@ -30,6 +30,8 @@ import java.util.concurrent.Executors
 
 @Composable
 fun SearchScreen(
+    selectedColorName: String?,
+    selectedColorArgb: Int?,
     onBack: () -> Unit
 ) {
     Box(
@@ -37,6 +39,8 @@ fun SearchScreen(
     ) {
 
         CameraPreview(
+            selectedColorName = selectedColorName,
+            selectedColorArgb = selectedColorArgb,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -84,6 +88,8 @@ fun SearchScreen(
 
 @Composable
 private fun CameraPreview(
+    selectedColorName: String?,
+    selectedColorArgb: Int?,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -107,6 +113,9 @@ private fun CameraPreview(
 
     val imageAnalysis = remember {
         ImageAnalysis.Builder()
+            .setOutputImageFormat(
+                ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888
+            )
             .setBackpressureStrategy(
                 ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
             )
@@ -130,7 +139,10 @@ private fun CameraPreview(
 
         imageAnalysis.setAnalyzer(
             cameraExecutor,
-            FrameAnalyzer()
+            FrameAnalyzer(
+                selectedColorName = selectedColorName,
+                selectedColorArgb = selectedColorArgb
+            )
         )
 
         val listener = Runnable {

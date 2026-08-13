@@ -1,20 +1,34 @@
 package com.mofaegh.lostlens.camera
 
+import android.graphics.Color
 import android.util.Log
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 
-class FrameAnalyzer : ImageAnalysis.Analyzer {
+class FrameAnalyzer(
+    private val selectedColorName: String?,
+    private val selectedColorArgb: Int?
+) : ImageAnalysis.Analyzer {
 
     private var frameCount = 0
+
+    private val selectedColorHsv: FloatArray? =
+        selectedColorArgb?.let { argb ->
+
+            FloatArray(3).also { hsv ->
+                Color.colorToHSV(
+                    argb,
+                    hsv
+                )
+            }
+        }
 
     override fun analyze(image: ImageProxy) {
 
         try {
+
             frameCount++
 
-            // Log only once every 30 frames
-            // so Logcat does not get flooded.
             if (frameCount % 30 == 0) {
 
                 Log.d(
@@ -25,6 +39,11 @@ class FrameAnalyzer : ImageAnalysis.Analyzer {
                     Height: ${image.height}
                     Rotation: ${image.imageInfo.rotationDegrees}°
                     Format: ${image.format}
+
+                    Target color: ${selectedColorName ?: "None"}
+                    Target Hue: ${selectedColorHsv?.get(0) ?: "None"}
+                    Target Saturation: ${selectedColorHsv?.get(1) ?: "None"}
+                    Target Value: ${selectedColorHsv?.get(2) ?: "None"}
                     """.trimIndent()
                 )
             }
@@ -39,7 +58,6 @@ class FrameAnalyzer : ImageAnalysis.Analyzer {
 
         } finally {
 
-            // Every ImageProxy must be closed.
             image.close()
         }
     }
