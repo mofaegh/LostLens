@@ -3,6 +3,7 @@ package com.mofaegh.lostlens.ui.search
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
+import android.net.Uri
 import android.util.Log
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -21,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,10 +41,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.mofaegh.lostlens.ai.ImageSimilarityEngine
 import com.mofaegh.lostlens.camera.ColorDetectionResult
 import com.mofaegh.lostlens.camera.FrameAnalyzer
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SearchScreen(
@@ -52,9 +57,11 @@ fun SearchScreen(
     onBack: () -> Unit
 ) {
 
+    val context =
+        LocalContext.current
+
     /*
-     * The bounding box stored here has already
-     * been mapped into PreviewView coordinates.
+     * Camera / color detection result.
      */
     var detectionResult by remember {
         mutableStateOf<ColorDetectionResult?>(null)
@@ -63,57 +70,176 @@ fun SearchScreen(
     val colorMatchPercent =
         detectionResult?.matchPercent ?: 0f
 
+    /*
+     * AI reference-photo state.
+     *
+     * It resets automatically whenever
+     * the selected reference photo changes.
+     */
+    var aiStatus by remember(
+        selectedPhotoUri
+    ) {
+
+        mutableStateOf(
+            if (selectedPhotoUri != null) {
+                "Preparing AI reference..."
+            } else {
+                null
+            }
+        )
+    }
+
+    /*
+     * This is our first actual AI inference.
+     *
+     * The selected reference image is sent
+     * through MobileNetV3 via MediaPipe and
+     * converted into an embedding vector.
+     */
+    LaunchedEffect(
+        selectedPhotoUri
+    ) {
+
+        if (selectedPhotoUri == null) {
+
+            aiStatus = null
+
+            return@LaunchedEffect
+        }
+
+        aiStatus =
+            "Preparing AI reference..."
+
+        try {
+
+            val embeddingSize =
+                withContext(
+                    Dispatchers.Default
+                ) {
+
+                    val engine =
+                        ImageSimilarityEngine(
+                            context
+                        )
+
+                    try {
+
+                        val embedding =
+                            engine.createEmbeddingFromUri(
+                                Uri.parse(
+                                    selectedPhotoUri
+                                )
+                            )
+
+                        embedding
+                            .floatEmbedding()
+                            .size
+
+                    } finally {
+
+                        engine.close()
+                    }
+                }
+
+            aiStatus =
+                "AI reference ready"
+
+            Log.d(
+                AI_TAG,
+                """
+                Reference embedding created successfully.
+                Dimensions: $embeddingSize
+                """.trimIndent()
+            )
+
+        } catch (
+            exception: Exception
+        ) {
+
+            aiStatus =
+                "AI reference failed"
+
+            Log.e(
+                AI_TAG,
+                "Failed to create reference embedding",
+                exception
+            )
+        }
+    }
+
     Box(
-        modifier = Modifier.fillMaxSize()
+        modifier =
+            Modifier.fillMaxSize()
     ) {
 
         /*
          * Camera preview.
          */
         CameraPreview(
-            selectedColorName = selectedColorName,
-            selectedColorArgb = selectedColorArgb,
+            selectedColorName =
+                selectedColorName,
+
+            selectedColorArgb =
+                selectedColorArgb,
 
             onDetectionResult = { result ->
-                detectionResult = result
+
+                detectionResult =
+                    result
             },
 
-            modifier = Modifier.fillMaxSize()
+            modifier =
+                Modifier.fillMaxSize()
         )
 
         /*
-         * Candidate bounding box.
+         * Candidate Bounding Box.
+         *
+         * detectionResult.boundingBox has already
+         * been converted into PreviewView coordinates.
          */
         val boundingBox =
             detectionResult?.boundingBox
 
-        if (boundingBox != null) {
+        if (
+            boundingBox != null
+        ) {
 
             Canvas(
-                modifier = Modifier.fillMaxSize()
+                modifier =
+                    Modifier.fillMaxSize()
             ) {
 
                 drawRoundRect(
-                    color = Color.White,
+                    color =
+                        Color.White,
 
-                    topLeft = Offset(
-                        x = boundingBox.left,
-                        y = boundingBox.top
-                    ),
+                    topLeft =
+                        Offset(
+                            x = boundingBox.left,
+                            y = boundingBox.top
+                        ),
 
-                    size = Size(
-                        width = boundingBox.width(),
-                        height = boundingBox.height()
-                    ),
+                    size =
+                        Size(
+                            width =
+                                boundingBox.width(),
 
-                    cornerRadius = CornerRadius(
-                        x = 22f,
-                        y = 22f
-                    ),
+                            height =
+                                boundingBox.height()
+                        ),
 
-                    style = Stroke(
-                        width = 4.dp.toPx()
-                    )
+                    cornerRadius =
+                        CornerRadius(
+                            x = 22f,
+                            y = 22f
+                        ),
+
+                    style =
+                        Stroke(
+                            width =
+                                4.dp.toPx()
+                        )
                 )
             }
         }
@@ -122,22 +248,29 @@ fun SearchScreen(
          * Back button.
          */
         TextButton(
-            onClick = onBack,
+            onClick =
+                onBack,
 
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(
-                    start = 16.dp,
-                    top = 18.dp
-                )
-                .background(
-                    color = Color.Black.copy(
-                        alpha = 0.45f
-                    ),
-                    shape = RoundedCornerShape(
-                        18.dp
+            modifier =
+                Modifier
+                    .align(
+                        Alignment.TopStart
                     )
-                )
+                    .padding(
+                        start = 16.dp,
+                        top = 18.dp
+                    )
+                    .background(
+                        color =
+                            Color.Black.copy(
+                                alpha = 0.45f
+                            ),
+
+                        shape =
+                            RoundedCornerShape(
+                                18.dp
+                            )
+                    )
         ) {
 
             Text(
@@ -148,115 +281,172 @@ fun SearchScreen(
         }
 
         /*
-         * Search status panel.
+         * Bottom search status panel.
          */
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(
-                    horizontal = 20.dp,
-                    vertical = 32.dp
-                )
-                .background(
-                    color = Color.Black.copy(
-                        alpha = 0.62f
-                    ),
-                    shape = RoundedCornerShape(
-                        24.dp
+            modifier =
+                Modifier
+                    .align(
+                        Alignment.BottomCenter
                     )
-                )
-                .padding(
-                    horizontal = 22.dp,
-                    vertical = 14.dp
-                ),
+                    .padding(
+                        horizontal = 20.dp,
+                        vertical = 32.dp
+                    )
+                    .background(
+                        color =
+                            Color.Black.copy(
+                                alpha = 0.62f
+                            ),
+
+                        shape =
+                            RoundedCornerShape(
+                                24.dp
+                            )
+                    )
+                    .padding(
+                        horizontal = 22.dp,
+                        vertical = 14.dp
+                    ),
 
             horizontalAlignment =
                 Alignment.CenterHorizontally
         ) {
 
+            /*
+             * Main search title.
+             */
             Text(
                 text =
-                    if (selectedColorName != null) {
-                        "Searching for $selectedColorName"
-                    } else if (selectedPhotoUri != null) {
-                        "Searching with reference photo"
-                    } else {
-                        "Searching..."
+                    when {
+
+                        selectedColorName != null &&
+                                selectedPhotoUri != null -> {
+
+                            "Searching for $selectedColorName"
+                        }
+
+                        selectedColorName != null -> {
+
+                            "Searching for $selectedColorName"
+                        }
+
+                        selectedPhotoUri != null -> {
+
+                            "Searching with reference photo"
+                        }
+
+                        else -> {
+
+                            "Searching..."
+                        }
                     },
 
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold
+                color =
+                    Color.White,
+
+                fontSize =
+                    15.sp,
+
+                fontWeight =
+                    FontWeight.SemiBold
             )
 
             /*
-             * Color-analysis information.
+             * Classic CV / HSV status.
              */
-            if (selectedColorArgb != null) {
+            if (
+                selectedColorArgb != null
+            ) {
 
                 Text(
-                    text = String.format(
-                        Locale.US,
-                        "Color match: %.1f%%",
-                        colorMatchPercent
-                    ),
+                    text =
+                        String.format(
+                            Locale.US,
+                            "Color match: %.1f%%",
+                            colorMatchPercent
+                        ),
 
-                    modifier = Modifier.padding(
-                        top = 4.dp
-                    ),
+                    modifier =
+                        Modifier.padding(
+                            top = 4.dp
+                        ),
 
-                    color = Color.White.copy(
-                        alpha = 0.85f
-                    ),
+                    color =
+                        Color.White.copy(
+                            alpha = 0.85f
+                        ),
 
-                    fontSize = 13.sp
+                    fontSize =
+                        13.sp
                 )
 
                 Text(
                     text =
                         if (
-                            detectionResult?.boundingBox != null
+                            detectionResult
+                                ?.boundingBox != null
                         ) {
+
                             "Candidate region detected"
+
                         } else {
+
                             "Looking for a clear region..."
                         },
 
-                    modifier = Modifier.padding(
-                        top = 3.dp
-                    ),
+                    modifier =
+                        Modifier.padding(
+                            top = 3.dp
+                        ),
 
-                    color = Color.White.copy(
-                        alpha = 0.70f
-                    ),
+                    color =
+                        Color.White.copy(
+                            alpha = 0.70f
+                        ),
 
-                    fontSize = 12.sp
+                    fontSize =
+                        12.sp
                 )
             }
 
             /*
-             * Reference photo status.
-             *
-             * This is deliberately OUTSIDE
-             * the color block because later
-             * LostLens will support searching
-             * using only a reference photo.
+             * AI reference-photo status.
              */
-            if (selectedPhotoUri != null) {
+            if (
+                aiStatus != null
+            ) {
 
                 Text(
                     text =
-                        "Reference photo ready for AI matching",
+                        aiStatus!!,
 
-                    modifier = Modifier.padding(
-                        top = 3.dp
-                    ),
+                    modifier =
+                        Modifier.padding(
+                            top = 3.dp
+                        ),
 
-                    color = Color.White.copy(
-                        alpha = 0.70f
-                    ),
+                    color =
+                        when (
+                            aiStatus
+                        ) {
 
-                    fontSize = 12.sp
+                            "AI reference ready" ->
+                                Color.White
+
+                            "AI reference failed" ->
+                                Color.White.copy(
+                                    alpha = 0.90f
+                                )
+
+                            else ->
+                                Color.White.copy(
+                                    alpha = 0.70f
+                                )
+                        },
+
+                    fontSize =
+                        12.sp
                 )
             }
         }
@@ -280,25 +470,40 @@ private fun CameraPreview(
     /*
      * Camera preview surface.
      */
-    val previewView = remember {
+    val previewView =
+        remember {
 
-        PreviewView(context).apply {
+            PreviewView(
+                context
+            ).apply {
 
-            scaleType =
-                PreviewView.ScaleType.FILL_CENTER
+                scaleType =
+                    PreviewView
+                        .ScaleType
+                        .FILL_CENTER
 
-            implementationMode =
-                PreviewView.ImplementationMode.COMPATIBLE
+                implementationMode =
+                    PreviewView
+                        .ImplementationMode
+                        .COMPATIBLE
+            }
         }
-    }
 
+    /*
+     * CameraX provider.
+     */
     val cameraProviderFuture =
         remember {
 
             ProcessCameraProvider
-                .getInstance(context)
+                .getInstance(
+                    context
+                )
         }
 
+    /*
+     * Dedicated analyzer thread.
+     */
     val cameraExecutor =
         remember {
 
@@ -307,12 +512,16 @@ private fun CameraPreview(
         }
 
     /*
-     * RGBA ImageAnalysis pipeline.
+     * CameraX ImageAnalysis.
+     *
+     * We request RGBA frames because
+     * FrameAnalyzer directly reads RGB values.
      */
     val imageAnalysis =
         remember {
 
-            ImageAnalysis.Builder()
+            ImageAnalysis
+                .Builder()
 
                 .setOutputImageFormat(
                     ImageAnalysis
@@ -327,12 +536,18 @@ private fun CameraPreview(
                 .build()
         }
 
+    /*
+     * Native CameraX PreviewView
+     * inside Jetpack Compose.
+     */
     AndroidView(
         factory = {
+
             previewView
         },
 
-        modifier = modifier
+        modifier =
+            modifier
     )
 
     DisposableEffect(
@@ -343,12 +558,13 @@ private fun CameraPreview(
     ) {
 
         val mainExecutor =
-            ContextCompat.getMainExecutor(
-                context
-            )
+            ContextCompat
+                .getMainExecutor(
+                    context
+                )
 
         /*
-         * Run FrameAnalyzer in a background executor.
+         * Attach our custom computer-vision analyzer.
          */
         imageAnalysis.setAnalyzer(
             cameraExecutor,
@@ -363,14 +579,22 @@ private fun CameraPreview(
                 onDetectionResult = { result ->
 
                     /*
-                     * Analyzer coordinates must be
-                     * mapped into PreviewView coordinates.
+                     * FrameAnalyzer runs on the
+                     * background camera executor.
+                     *
+                     * UI updates must happen
+                     * on the main thread.
                      */
                     mainExecutor.execute {
 
                         val analysisBox =
                             result.boundingBox
 
+                        /*
+                         * Convert ImageAnalysis
+                         * bounding-box coordinates
+                         * into PreviewView coordinates.
+                         */
                         if (
                             analysisBox != null &&
                             previewView.width > 0 &&
@@ -420,7 +644,7 @@ private fun CameraPreview(
         )
 
         /*
-         * Camera provider initialization.
+         * Camera initialization.
          */
         val listener =
             Runnable {
@@ -428,43 +652,55 @@ private fun CameraPreview(
                 try {
 
                     val cameraProvider =
-                        cameraProviderFuture.get()
+                        cameraProviderFuture
+                            .get()
 
                     /*
-                     * Wait for PreviewView layout
-                     * before reading ViewPort.
+                     * Wait until PreviewView
+                     * has real dimensions.
                      */
                     previewView.post {
 
                         try {
 
                             val preview =
-                                Preview.Builder()
+                                Preview
+                                    .Builder()
                                     .build()
                                     .also {
 
                                         it.surfaceProvider =
-                                            previewView.surfaceProvider
+                                            previewView
+                                                .surfaceProvider
                                     }
 
                             val cameraSelector =
                                 CameraSelector
                                     .DEFAULT_BACK_CAMERA
 
+                            /*
+                             * Remove old use cases before
+                             * binding the new pipeline.
+                             */
                             cameraProvider
                                 .unbindAll()
 
+                            /*
+                             * PreviewView ViewPort helps
+                             * Preview and ImageAnalysis
+                             * use matching sensor regions.
+                             */
                             val viewPort =
-                                previewView.viewPort
+                                previewView
+                                    .viewPort
 
-                            if (viewPort != null) {
+                            if (
+                                viewPort != null
+                            ) {
 
-                                /*
-                                 * Preview and ImageAnalysis
-                                 * use the same ViewPort.
-                                 */
                                 val useCaseGroup =
-                                    UseCaseGroup.Builder()
+                                    UseCaseGroup
+                                        .Builder()
 
                                         .setViewPort(
                                             viewPort
@@ -490,8 +726,7 @@ private fun CameraPreview(
                             } else {
 
                                 /*
-                                 * Fallback if ViewPort
-                                 * is not available.
+                                 * Safe fallback.
                                  */
                                 cameraProvider
                                     .bindToLifecycle(
@@ -531,17 +766,23 @@ private fun CameraPreview(
                 }
             }
 
-        cameraProviderFuture.addListener(
-            listener,
-            mainExecutor
-        )
+        cameraProviderFuture
+            .addListener(
+                listener,
+                mainExecutor
+            )
 
+        /*
+         * Cleanup when leaving SearchScreen.
+         */
         onDispose {
 
-            imageAnalysis.clearAnalyzer()
+            imageAnalysis
+                .clearAnalyzer()
 
             if (
-                cameraProviderFuture.isDone
+                cameraProviderFuture
+                    .isDone
             ) {
 
                 try {
@@ -553,17 +794,18 @@ private fun CameraPreview(
                 } catch (
                     _: Exception
                 ) {
-                    // Nothing to clean up
+                    // Nothing to clean up.
                 }
             }
 
-            cameraExecutor.shutdown()
+            cameraExecutor
+                .shutdown()
         }
     }
 }
 
 /*
- * Convert ImageAnalysis coordinates
+ * Convert coordinates from ImageAnalysis
  * into PreviewView coordinates.
  */
 private fun createAnalysisToPreviewMatrix(
@@ -577,6 +819,7 @@ private fun createAnalysisToPreviewMatrix(
         Matrix()
 
     /*
+     * Source:
      * ImageAnalysis crop corners.
      */
     val source =
@@ -596,6 +839,7 @@ private fun createAnalysisToPreviewMatrix(
         )
 
     /*
+     * Destination:
      * PreviewView corners.
      */
     val destination =
@@ -615,15 +859,21 @@ private fun createAnalysisToPreviewMatrix(
         )
 
     /*
-     * Account for ImageProxy rotation.
+     * Normalize rotation.
      */
-    val vertexSize = 2
-
     val normalizedRotation =
         (
                 rotationDegrees % 360 +
                         360
                 ) % 360
+
+    /*
+     * Each vertex contains x + y,
+     * therefore one 90-degree corner
+     * shift equals two array entries.
+     */
+    val vertexSize =
+        2
 
     val shiftOffset =
         normalizedRotation /
@@ -633,13 +883,16 @@ private fun createAnalysisToPreviewMatrix(
     val originalDestination =
         destination.clone()
 
-    for (index in source.indices) {
+    for (
+    index in source.indices
+    ) {
 
         val sourceIndex =
             (
                     index +
                             shiftOffset
-                    ) % source.size
+                    ) %
+                    source.size
 
         destination[index] =
             originalDestination[
@@ -647,6 +900,9 @@ private fun createAnalysisToPreviewMatrix(
             ]
     }
 
+    /*
+     * Build perspective transform.
+     */
     matrix.setPolyToPoly(
         source,
         0,
@@ -660,3 +916,6 @@ private fun createAnalysisToPreviewMatrix(
 
 private const val CAMERA_TAG =
     "LostLensCamera"
+
+private const val AI_TAG =
+    "LostLensAI"

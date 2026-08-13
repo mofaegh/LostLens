@@ -51,7 +51,7 @@ dependencies {
     // AndroidX
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    
+
 
     // CameraX
     implementation(libs.androidx.camera.core)
@@ -71,4 +71,7 @@ dependencies {
     // Debug
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    // MediaPipe AI
+    implementation(libs.mediapipe.tasks.vision)
 }
