@@ -13,3 +13,6 @@
 .externalNativeBuild
 .cxx
 local.properties
+# Local release artifacts
+/app/release/
+/Releases/*.apk
