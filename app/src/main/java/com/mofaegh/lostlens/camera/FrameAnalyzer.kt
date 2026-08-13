@@ -20,23 +20,32 @@ class FrameAnalyzer(
 
     private val targetHsv: FloatArray? =
         selectedColorArgb?.let { argb ->
+
             FloatArray(3).also { hsv ->
-                Color.colorToHSV(argb, hsv)
+                Color.colorToHSV(
+                    argb,
+                    hsv
+                )
             }
         }
 
     override fun analyze(image: ImageProxy) {
 
         try {
+
             frameCount++
 
-            val target = targetHsv ?: return
+            val target = targetHsv
+                ?: return
 
             /*
-             * We don't need to perform the heavier region analysis
-             * on every camera frame.
+             * Region analysis is heavier than our previous
+             * percentage-only calculation, so we do not
+             * process every camera frame.
              */
-            if (frameCount % ANALYZE_EVERY_N_FRAMES != 0) {
+            if (
+                frameCount % ANALYZE_EVERY_N_FRAMES != 0
+            ) {
                 return
             }
 
@@ -49,32 +58,55 @@ class FrameAnalyzer(
             val rowStride = plane.rowStride
             val bufferStart = buffer.position()
 
+            /*
+             * CameraX ViewPort can set a crop rect
+             * so Preview and ImageAnalysis represent
+             * the same visible part of the camera sensor.
+             */
             val cropRect = image.cropRect
 
             val cropWidth = cropRect.width()
             val cropHeight = cropRect.height()
 
+            if (
+                cropWidth <= 0 ||
+                cropHeight <= 0
+            ) {
+                return
+            }
+
             /*
-             * A sampled binary mask.
+             * We create a smaller sampled mask instead
+             * of analyzing every single pixel.
              *
-             * true  = this sampled pixel matches target color
-             * false = it does not
+             * Each cell represents one sampled pixel
+             * from the camera frame.
              */
             val gridWidth =
-                (cropWidth + SAMPLE_STEP - 1) / SAMPLE_STEP
+                (cropWidth + SAMPLE_STEP - 1) /
+                        SAMPLE_STEP
 
             val gridHeight =
-                (cropHeight + SAMPLE_STEP - 1) / SAMPLE_STEP
+                (cropHeight + SAMPLE_STEP - 1) /
+                        SAMPLE_STEP
 
             val colorMask =
-                BooleanArray(gridWidth * gridHeight)
+                BooleanArray(
+                    gridWidth * gridHeight
+                )
 
             var matchedPixels = 0
             var sampledPixels = 0
 
-            val pixelHsv = FloatArray(3)
+            val pixelHsv =
+                FloatArray(3)
 
-            for (gridY in 0 until gridHeight) {
+            /*
+             * Build the binary color mask.
+             */
+            for (
+            gridY in 0 until gridHeight
+            ) {
 
                 val y =
                     cropRect.top +
@@ -86,9 +118,11 @@ class FrameAnalyzer(
 
                 val rowOffset =
                     bufferStart +
-                            (y * rowStride)
+                            y * rowStride
 
-                for (gridX in 0 until gridWidth) {
+                for (
+                gridX in 0 until gridWidth
+                ) {
 
                     val x =
                         cropRect.left +
@@ -100,9 +134,12 @@ class FrameAnalyzer(
 
                     val pixelOffset =
                         rowOffset +
-                                (x * pixelStride)
+                                x * pixelStride
 
-                    if (pixelOffset + 3 >= buffer.limit()) {
+                    if (
+                        pixelOffset + 3 >=
+                        buffer.limit()
+                    ) {
                         continue
                     }
 
@@ -115,16 +152,19 @@ class FrameAnalyzer(
                      * +3 = Alpha
                      */
                     val red =
-                        buffer.get(pixelOffset)
-                            .toInt() and 0xFF
+                        buffer.get(
+                            pixelOffset
+                        ).toInt() and 0xFF
 
                     val green =
-                        buffer.get(pixelOffset + 1)
-                            .toInt() and 0xFF
+                        buffer.get(
+                            pixelOffset + 1
+                        ).toInt() and 0xFF
 
                     val blue =
-                        buffer.get(pixelOffset + 2)
-                            .toInt() and 0xFF
+                        buffer.get(
+                            pixelOffset + 2
+                        ).toInt() and 0xFF
 
                     Color.RGBToHSV(
                         red,
@@ -142,7 +182,8 @@ class FrameAnalyzer(
                     if (isMatch) {
 
                         colorMask[
-                            gridY * gridWidth + gridX
+                            gridY * gridWidth +
+                                    gridX
                         ] = true
 
                         matchedPixels++
@@ -152,11 +193,16 @@ class FrameAnalyzer(
                 }
             }
 
+            /*
+             * Percentage of sampled pixels matching
+             * the selected target color.
+             */
             val matchPercent =
                 if (sampledPixels > 0) {
 
                     matchedPixels.toFloat() /
-                            sampledPixels.toFloat() * 100f
+                            sampledPixels.toFloat() *
+                            100f
 
                 } else {
 
@@ -164,8 +210,8 @@ class FrameAnalyzer(
                 }
 
             /*
-             * Find the largest connected group
-             * of matching pixels.
+             * Find the largest continuous region
+             * in our binary color mask.
              */
             val largestRegion =
                 findLargestConnectedRegion(
@@ -174,10 +220,20 @@ class FrameAnalyzer(
                     height = gridHeight
                 )
 
+            /*
+             * Convert the sampled-grid region back
+             * into ImageAnalysis buffer coordinates.
+             *
+             * Notice cropRect.left/top are included.
+             * This is important because the mapping
+             * matrix in SearchScreen works with the
+             * original ImageProxy coordinate system.
+             */
             val boundingBox =
                 if (
                     largestRegion != null &&
-                    largestRegion.pixelCount >= MIN_REGION_SAMPLES
+                    largestRegion.pixelCount >=
+                    MIN_REGION_SAMPLES
                 ) {
 
                     RectF(
@@ -191,6 +247,7 @@ class FrameAnalyzer(
 
                         min(
                             cropRect.right.toFloat(),
+
                             cropRect.left +
                                     (largestRegion.maxX + 1) *
                                     SAMPLE_STEP.toFloat()
@@ -198,6 +255,7 @@ class FrameAnalyzer(
 
                         min(
                             cropRect.bottom.toFloat(),
+
                             cropRect.top +
                                     (largestRegion.maxY + 1) *
                                     SAMPLE_STEP.toFloat()
@@ -220,12 +278,16 @@ class FrameAnalyzer(
 
             onDetectionResult(result)
 
+            /*
+             * Occasional diagnostics.
+             */
             if (frameCount % 15 == 0) {
 
                 Log.d(
                     TAG,
                     """
                     Target: ${selectedColorName ?: "None"}
+
                     Color match: ${
                         String.format(
                             Locale.US,
@@ -239,6 +301,9 @@ class FrameAnalyzer(
 
                     Bounding box:
                     ${boundingBox ?: "None"}
+
+                    Crop rect:
+                    $cropRect
 
                     Rotation:
                     ${image.imageInfo.rotationDegrees}°
@@ -256,6 +321,11 @@ class FrameAnalyzer(
 
         } finally {
 
+            /*
+             * Critical:
+             * CameraX requires the ImageProxy
+             * to be released after analysis.
+             */
             image.close()
         }
     }
@@ -266,19 +336,32 @@ class FrameAnalyzer(
         height: Int
     ): Region? {
 
-        if (width <= 0 || height <= 0) {
+        if (
+            width <= 0 ||
+            height <= 0 ||
+            mask.isEmpty()
+        ) {
             return null
         }
 
         val visited =
-            BooleanArray(mask.size)
+            BooleanArray(
+                mask.size
+            )
 
+        /*
+         * Reused integer queue for flood fill.
+         */
         val queue =
-            IntArray(mask.size)
+            IntArray(
+                mask.size
+            )
 
         var bestRegion: Region? = null
 
-        for (startIndex in mask.indices) {
+        for (
+        startIndex in mask.indices
+        ) {
 
             if (
                 !mask[startIndex] ||
@@ -300,10 +383,16 @@ class FrameAnalyzer(
 
             var minX = width
             var minY = height
+
             var maxX = 0
             var maxY = 0
 
-            while (queueStart < queueEnd) {
+            /*
+             * Flood fill / BFS.
+             */
+            while (
+                queueStart < queueEnd
+            ) {
 
                 val index =
                     queue[queueStart++]
@@ -316,23 +405,35 @@ class FrameAnalyzer(
 
                 pixelCount++
 
-                if (x < minX) minX = x
-                if (x > maxX) maxX = x
+                if (x < minX) {
+                    minX = x
+                }
 
-                if (y < minY) minY = y
-                if (y > maxY) maxY = y
+                if (x > maxX) {
+                    maxX = x
+                }
+
+                if (y < minY) {
+                    minY = y
+                }
+
+                if (y > maxY) {
+                    maxY = y
+                }
 
                 /*
-                 * 8-connected neighborhood.
-                 *
-                 * Diagonal pixels are considered
-                 * part of the same region too.
+                 * 8-connected neighborhood:
+                 * diagonally touching samples can
+                 * belong to the same region.
                  */
                 for (dy in -1..1) {
 
                     for (dx in -1..1) {
 
-                        if (dx == 0 && dy == 0) {
+                        if (
+                            dx == 0 &&
+                            dy == 0
+                        ) {
                             continue
                         }
 
@@ -343,8 +444,10 @@ class FrameAnalyzer(
                             y + dy
 
                         if (
-                            nextX !in 0 until width ||
-                            nextY !in 0 until height
+                            nextX !in
+                            0 until width ||
+                            nextY !in
+                            0 until height
                         ) {
                             continue
                         }
@@ -382,7 +485,9 @@ class FrameAnalyzer(
                 region.pixelCount >
                 bestRegion.pixelCount
             ) {
-                bestRegion = region
+
+                bestRegion =
+                    region
             }
         }
 
@@ -394,53 +499,76 @@ class FrameAnalyzer(
         targetHsv: FloatArray
     ): Boolean {
 
-        val pixelHue = pixelHsv[0]
-        val pixelSaturation = pixelHsv[1]
-        val pixelValue = pixelHsv[2]
+        val pixelHue =
+            pixelHsv[0]
 
-        val targetHue = targetHsv[0]
-        val targetSaturation = targetHsv[1]
-        val targetValue = targetHsv[2]
+        val pixelSaturation =
+            pixelHsv[1]
+
+        val pixelValue =
+            pixelHsv[2]
+
+        val targetHue =
+            targetHsv[0]
+
+        val targetSaturation =
+            targetHsv[1]
+
+        val targetValue =
+            targetHsv[2]
 
         /*
-         * Hue has little meaning for
-         * white, gray and black.
+         * Hue is unreliable when saturation
+         * is very low, so white/gray/black
+         * need special handling.
          */
-        if (targetSaturation < 0.15f) {
+        if (
+            targetSaturation < 0.15f
+        ) {
 
             // White
-            if (targetValue > 0.80f) {
+            if (
+                targetValue > 0.80f
+            ) {
 
-                return pixelSaturation < 0.25f &&
-                        pixelValue > 0.65f
+                return (
+                        pixelSaturation < 0.25f &&
+                                pixelValue > 0.65f
+                        )
             }
 
             // Black
-            if (targetValue < 0.25f) {
+            if (
+                targetValue < 0.25f
+            ) {
 
-                return pixelValue < 0.35f
+                return (
+                        pixelValue < 0.35f
+                        )
             }
 
             // Gray
-            return pixelSaturation < 0.25f &&
-                    abs(
-                        pixelValue -
-                                targetValue
-                    ) < 0.30f
+            return (
+                    pixelSaturation < 0.25f &&
+                            abs(
+                                pixelValue -
+                                        targetValue
+                            ) < 0.30f
+                    )
         }
 
+        /*
+         * Hue is circular:
+         *
+         * 359° and 1° are only
+         * two degrees apart.
+         */
         val rawHueDistance =
             abs(
                 pixelHue -
                         targetHue
             )
 
-        /*
-         * Hue is circular.
-         *
-         * 359° and 1° are only
-         * two degrees apart.
-         */
         val hueDistance =
             min(
                 rawHueDistance,
@@ -460,9 +588,16 @@ class FrameAnalyzer(
                         targetValue
             )
 
-        return hueDistance <= 18f &&
-                saturationDistance <= 0.45f &&
-                valueDistance <= 0.50f
+        /*
+         * Broad tolerance is intentional:
+         * lighting can strongly affect the
+         * appearance of the real object.
+         */
+        return (
+                hueDistance <= 18f &&
+                        saturationDistance <= 0.45f &&
+                        valueDistance <= 0.50f
+                )
     }
 
     private data class Region(
@@ -478,12 +613,22 @@ class FrameAnalyzer(
         const val TAG =
             "LostLensFrame"
 
+        /*
+         * Analyze one pixel per 4 x 4 block.
+         */
         const val SAMPLE_STEP =
             4
 
+        /*
+         * Perform the heavier region analysis
+         * every three camera frames.
+         */
         const val ANALYZE_EVERY_N_FRAMES =
             3
 
+        /*
+         * Reject extremely tiny connected areas.
+         */
         const val MIN_REGION_SAMPLES =
             12
     }
