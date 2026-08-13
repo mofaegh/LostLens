@@ -78,6 +78,7 @@ fun LostLensApp() {
         SearchScreen(
             selectedColorName = selectedColor?.name,
             selectedColorArgb = selectedColor?.color?.toArgb(),
+            selectedPhotoUri = selectedPhotoUri,
 
             onBack = {
                 isSearching = false

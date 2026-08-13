@@ -48,6 +48,7 @@ import java.util.concurrent.Executors
 fun SearchScreen(
     selectedColorName: String?,
     selectedColorArgb: Int?,
+    selectedPhotoUri: String?,
     onBack: () -> Unit
 ) {
 
@@ -60,39 +61,28 @@ fun SearchScreen(
     }
 
     val colorMatchPercent =
-        detectionResult?.matchPercent
-            ?: 0f
+        detectionResult?.matchPercent ?: 0f
 
     Box(
         modifier = Modifier.fillMaxSize()
     ) {
 
         /*
-         * Camera preview is drawn first.
+         * Camera preview.
          */
         CameraPreview(
-            selectedColorName =
-                selectedColorName,
-
-            selectedColorArgb =
-                selectedColorArgb,
+            selectedColorName = selectedColorName,
+            selectedColorArgb = selectedColorArgb,
 
             onDetectionResult = { result ->
-
-                detectionResult =
-                    result
+                detectionResult = result
             },
 
-            modifier =
-                Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize()
         )
 
         /*
-         * Candidate bounding-box overlay.
-         *
-         * Because this Canvas and PreviewView
-         * both fill the same parent Box, their
-         * coordinate origins line up.
+         * Candidate bounding box.
          */
         val boundingBox =
             detectionResult?.boundingBox
@@ -100,8 +90,7 @@ fun SearchScreen(
         if (boundingBox != null) {
 
             Canvas(
-                modifier =
-                    Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize()
             ) {
 
                 drawRoundRect(
@@ -113,22 +102,17 @@ fun SearchScreen(
                     ),
 
                     size = Size(
-                        width =
-                            boundingBox.width(),
-
-                        height =
-                            boundingBox.height()
+                        width = boundingBox.width(),
+                        height = boundingBox.height()
                     ),
 
-                    cornerRadius =
-                        CornerRadius(
-                            x = 22f,
-                            y = 22f
-                        ),
+                    cornerRadius = CornerRadius(
+                        x = 22f,
+                        y = 22f
+                    ),
 
                     style = Stroke(
-                        width =
-                            4.dp.toPx()
+                        width = 4.dp.toPx()
                     )
                 )
             }
@@ -141,23 +125,18 @@ fun SearchScreen(
             onClick = onBack,
 
             modifier = Modifier
-                .align(
-                    Alignment.TopStart
-                )
+                .align(Alignment.TopStart)
                 .padding(
                     start = 16.dp,
                     top = 18.dp
                 )
                 .background(
-                    color =
-                        Color.Black.copy(
-                            alpha = 0.45f
-                        ),
-
-                    shape =
-                        RoundedCornerShape(
-                            18.dp
-                        )
+                    color = Color.Black.copy(
+                        alpha = 0.45f
+                    ),
+                    shape = RoundedCornerShape(
+                        18.dp
+                    )
                 )
         ) {
 
@@ -173,23 +152,18 @@ fun SearchScreen(
          */
         Column(
             modifier = Modifier
-                .align(
-                    Alignment.BottomCenter
-                )
+                .align(Alignment.BottomCenter)
                 .padding(
                     horizontal = 20.dp,
                     vertical = 32.dp
                 )
                 .background(
-                    color =
-                        Color.Black.copy(
-                            alpha = 0.62f
-                        ),
-
-                    shape =
-                        RoundedCornerShape(
-                            24.dp
-                        )
+                    color = Color.Black.copy(
+                        alpha = 0.62f
+                    ),
+                    shape = RoundedCornerShape(
+                        24.dp
+                    )
                 )
                 .padding(
                     horizontal = 22.dp,
@@ -202,46 +176,38 @@ fun SearchScreen(
 
             Text(
                 text =
-                    if (
-                        selectedColorName != null
-                    ) {
-
+                    if (selectedColorName != null) {
                         "Searching for $selectedColorName"
-
+                    } else if (selectedPhotoUri != null) {
+                        "Searching with reference photo"
                     } else {
-
                         "Searching..."
                     },
 
                 color = Color.White,
-
                 fontSize = 15.sp,
-
-                fontWeight =
-                    FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold
             )
 
-            if (
-                selectedColorArgb != null
-            ) {
+            /*
+             * Color-analysis information.
+             */
+            if (selectedColorArgb != null) {
 
                 Text(
-                    text =
-                        String.format(
-                            Locale.US,
-                            "Color match: %.1f%%",
-                            colorMatchPercent
-                        ),
+                    text = String.format(
+                        Locale.US,
+                        "Color match: %.1f%%",
+                        colorMatchPercent
+                    ),
 
-                    modifier =
-                        Modifier.padding(
-                            top = 4.dp
-                        ),
+                    modifier = Modifier.padding(
+                        top = 4.dp
+                    ),
 
-                    color =
-                        Color.White.copy(
-                            alpha = 0.85f
-                        ),
+                    color = Color.White.copy(
+                        alpha = 0.85f
+                    ),
 
                     fontSize = 13.sp
                 )
@@ -249,26 +215,46 @@ fun SearchScreen(
                 Text(
                     text =
                         if (
-                            detectionResult
-                                ?.boundingBox != null
+                            detectionResult?.boundingBox != null
                         ) {
-
                             "Candidate region detected"
-
                         } else {
-
                             "Looking for a clear region..."
                         },
 
-                    modifier =
-                        Modifier.padding(
-                            top = 3.dp
-                        ),
+                    modifier = Modifier.padding(
+                        top = 3.dp
+                    ),
 
-                    color =
-                        Color.White.copy(
-                            alpha = 0.70f
-                        ),
+                    color = Color.White.copy(
+                        alpha = 0.70f
+                    ),
+
+                    fontSize = 12.sp
+                )
+            }
+
+            /*
+             * Reference photo status.
+             *
+             * This is deliberately OUTSIDE
+             * the color block because later
+             * LostLens will support searching
+             * using only a reference photo.
+             */
+            if (selectedPhotoUri != null) {
+
+                Text(
+                    text =
+                        "Reference photo ready for AI matching",
+
+                    modifier = Modifier.padding(
+                        top = 3.dp
+                    ),
+
+                    color = Color.White.copy(
+                        alpha = 0.70f
+                    ),
 
                     fontSize = 12.sp
                 )
@@ -281,8 +267,7 @@ fun SearchScreen(
 private fun CameraPreview(
     selectedColorName: String?,
     selectedColorArgb: Int?,
-    onDetectionResult:
-        (ColorDetectionResult) -> Unit,
+    onDetectionResult: (ColorDetectionResult) -> Unit,
     modifier: Modifier = Modifier
 ) {
 
@@ -293,21 +278,17 @@ private fun CameraPreview(
         context as LifecycleOwner
 
     /*
-     * PreviewView automatically handles the
-     * preview's visual rotation/scaling.
+     * Camera preview surface.
      */
     val previewView = remember {
 
         PreviewView(context).apply {
 
             scaleType =
-                PreviewView.ScaleType
-                    .FILL_CENTER
+                PreviewView.ScaleType.FILL_CENTER
 
             implementationMode =
-                PreviewView
-                    .ImplementationMode
-                    .COMPATIBLE
+                PreviewView.ImplementationMode.COMPATIBLE
         }
     }
 
@@ -326,8 +307,7 @@ private fun CameraPreview(
         }
 
     /*
-     * Request RGBA frames so FrameAnalyzer
-     * can access RGB channels directly.
+     * RGBA ImageAnalysis pipeline.
      */
     val imageAnalysis =
         remember {
@@ -363,15 +343,12 @@ private fun CameraPreview(
     ) {
 
         val mainExecutor =
-            ContextCompat
-                .getMainExecutor(
-                    context
-                )
+            ContextCompat.getMainExecutor(
+                context
+            )
 
         /*
-         * Receive raw ImageAnalysis coordinates,
-         * then map them into PreviewView coordinates
-         * before updating Compose.
+         * Run FrameAnalyzer in a background executor.
          */
         imageAnalysis.setAnalyzer(
             cameraExecutor,
@@ -385,6 +362,10 @@ private fun CameraPreview(
 
                 onDetectionResult = { result ->
 
+                    /*
+                     * Analyzer coordinates must be
+                     * mapped into PreviewView coordinates.
+                     */
                     mainExecutor.execute {
 
                         val analysisBox =
@@ -439,9 +420,7 @@ private fun CameraPreview(
         )
 
         /*
-         * When ProcessCameraProvider is ready,
-         * wait until PreviewView has been laid out
-         * before asking it for a ViewPort.
+         * Camera provider initialization.
          */
         val listener =
             Runnable {
@@ -449,9 +428,12 @@ private fun CameraPreview(
                 try {
 
                     val cameraProvider =
-                        cameraProviderFuture
-                            .get()
+                        cameraProviderFuture.get()
 
+                    /*
+                     * Wait for PreviewView layout
+                     * before reading ViewPort.
+                     */
                     previewView.post {
 
                         try {
@@ -462,8 +444,7 @@ private fun CameraPreview(
                                     .also {
 
                                         it.surfaceProvider =
-                                            previewView
-                                                .surfaceProvider
+                                            previewView.surfaceProvider
                                     }
 
                             val cameraSelector =
@@ -473,21 +454,15 @@ private fun CameraPreview(
                             cameraProvider
                                 .unbindAll()
 
-                            /*
-                             * PreviewView.getViewPort()
-                             * returns null before layout.
-                             *
-                             * post{} normally means the
-                             * view is already measured,
-                             * but we keep a safe fallback.
-                             */
                             val viewPort =
                                 previewView.viewPort
 
-                            if (
-                                viewPort != null
-                            ) {
+                            if (viewPort != null) {
 
+                                /*
+                                 * Preview and ImageAnalysis
+                                 * use the same ViewPort.
+                                 */
                                 val useCaseGroup =
                                     UseCaseGroup.Builder()
 
@@ -515,10 +490,8 @@ private fun CameraPreview(
                             } else {
 
                                 /*
-                                 * Safe fallback.
-                                 *
-                                 * Camera still works even
-                                 * if ViewPort was not ready.
+                                 * Fallback if ViewPort
+                                 * is not available.
                                  */
                                 cameraProvider
                                     .bindToLifecycle(
@@ -565,8 +538,7 @@ private fun CameraPreview(
 
         onDispose {
 
-            imageAnalysis
-                .clearAnalyzer()
+            imageAnalysis.clearAnalyzer()
 
             if (
                 cameraProviderFuture.isDone
@@ -585,19 +557,14 @@ private fun CameraPreview(
                 }
             }
 
-            cameraExecutor
-                .shutdown()
+            cameraExecutor.shutdown()
         }
     }
 }
 
 /*
- * Maps coordinates from ImageAnalysis's
- * ImageProxy coordinate system to the
- * PreviewView coordinate system.
- *
- * This follows CameraX's documented
- * ImageAnalysis -> PreviewView mapping.
+ * Convert ImageAnalysis coordinates
+ * into PreviewView coordinates.
  */
 private fun createAnalysisToPreviewMatrix(
     cropRect: Rect,
@@ -610,8 +577,7 @@ private fun createAnalysisToPreviewMatrix(
         Matrix()
 
     /*
-     * Crop rectangle corners in the
-     * ImageAnalysis buffer.
+     * ImageAnalysis crop corners.
      */
     val source =
         floatArrayOf(
@@ -649,38 +615,31 @@ private fun createAnalysisToPreviewMatrix(
         )
 
     /*
-     * ImageProxy.rotationDegrees is the
-     * clockwise rotation needed for the
-     * image to appear upright.
-     *
-     * CameraX's documented approach is
-     * to rotate the destination vertices
-     * by one corner for every 90 degrees.
+     * Account for ImageProxy rotation.
      */
-    val vertexSize =
-        2
+    val vertexSize = 2
+
+    val normalizedRotation =
+        (
+                rotationDegrees % 360 +
+                        360
+                ) % 360
 
     val shiftOffset =
-        (
-                (
-                        rotationDegrees % 360 +
-                                360
-                        ) % 360
-                ) / 90 * vertexSize
+        normalizedRotation /
+                90 *
+                vertexSize
 
     val originalDestination =
         destination.clone()
 
-    for (
-    index in source.indices
-    ) {
+    for (index in source.indices) {
 
         val sourceIndex =
             (
                     index +
                             shiftOffset
-                    ) %
-                    source.size
+                    ) % source.size
 
         destination[index] =
             originalDestination[
