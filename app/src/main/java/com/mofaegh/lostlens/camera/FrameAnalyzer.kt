@@ -8,6 +8,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 class FrameAnalyzer(
@@ -18,9 +19,17 @@ class FrameAnalyzer(
 
     private var frameCount = 0
 
+    /*
+     * Stabilization state
+     */
+    private var previousBoundingBox: RectF? = null
+    private var missedDetections = 0
+
+    private var smoothedMatchPercent = 0f
+    private var hasSmoothedMatchPercent = false
+
     private val targetHsv: FloatArray? =
         selectedColorArgb?.let { argb ->
-
             FloatArray(3).also { hsv ->
                 Color.colorToHSV(
                     argb,
@@ -39,9 +48,9 @@ class FrameAnalyzer(
                 ?: return
 
             /*
-             * Region analysis is heavier than our previous
-             * percentage-only calculation, so we do not
-             * process every camera frame.
+             * Region detection is heavier than simple
+             * pixel matching, so we do not run it on
+             * every camera frame.
              */
             if (
                 frameCount % ANALYZE_EVERY_N_FRAMES != 0
@@ -58,11 +67,6 @@ class FrameAnalyzer(
             val rowStride = plane.rowStride
             val bufferStart = buffer.position()
 
-            /*
-             * CameraX ViewPort can set a crop rect
-             * so Preview and ImageAnalysis represent
-             * the same visible part of the camera sensor.
-             */
             val cropRect = image.cropRect
 
             val cropWidth = cropRect.width()
@@ -76,11 +80,7 @@ class FrameAnalyzer(
             }
 
             /*
-             * We create a smaller sampled mask instead
-             * of analyzing every single pixel.
-             *
-             * Each cell represents one sampled pixel
-             * from the camera frame.
+             * Build a smaller sampled mask.
              */
             val gridWidth =
                 (cropWidth + SAMPLE_STEP - 1) /
@@ -102,7 +102,7 @@ class FrameAnalyzer(
                 FloatArray(3)
 
             /*
-             * Build the binary color mask.
+             * Build color mask.
              */
             for (
             gridY in 0 until gridHeight
@@ -144,12 +144,12 @@ class FrameAnalyzer(
                     }
 
                     /*
-                     * CameraX RGBA_8888:
+                     * CameraX RGBA_8888
                      *
-                     * +0 = Red
-                     * +1 = Green
-                     * +2 = Blue
-                     * +3 = Alpha
+                     * +0 = R
+                     * +1 = G
+                     * +2 = B
+                     * +3 = A
                      */
                     val red =
                         buffer.get(
@@ -194,10 +194,9 @@ class FrameAnalyzer(
             }
 
             /*
-             * Percentage of sampled pixels matching
-             * the selected target color.
+             * Raw percentage for this frame.
              */
-            val matchPercent =
+            val rawMatchPercent =
                 if (sampledPixels > 0) {
 
                     matchedPixels.toFloat() /
@@ -210,8 +209,16 @@ class FrameAnalyzer(
                 }
 
             /*
-             * Find the largest continuous region
-             * in our binary color mask.
+             * Smooth the displayed percentage too,
+             * otherwise it jumps rapidly between frames.
+             */
+            val stableMatchPercent =
+                smoothMatchPercent(
+                    rawMatchPercent
+                )
+
+            /*
+             * Find largest connected color region.
              */
             val largestRegion =
                 findLargestConnectedRegion(
@@ -221,15 +228,10 @@ class FrameAnalyzer(
                 )
 
             /*
-             * Convert the sampled-grid region back
-             * into ImageAnalysis buffer coordinates.
-             *
-             * Notice cropRect.left/top are included.
-             * This is important because the mapping
-             * matrix in SearchScreen works with the
-             * original ImageProxy coordinate system.
+             * Raw bounding box generated from
+             * the current analysis frame.
              */
-            val boundingBox =
+            val rawBoundingBox =
                 if (
                     largestRegion != null &&
                     largestRegion.pixelCount >=
@@ -267,11 +269,25 @@ class FrameAnalyzer(
                     null
                 }
 
+            /*
+             * Stabilized bounding box.
+             */
+            val stableBoundingBox =
+                stabilizeBoundingBox(
+                    rawBoundingBox
+                )
+
             val result =
                 ColorDetectionResult(
-                    matchPercent = matchPercent,
-                    boundingBox = boundingBox,
-                    cropRect = Rect(cropRect),
+                    matchPercent =
+                        stableMatchPercent,
+
+                    boundingBox =
+                        stableBoundingBox,
+
+                    cropRect =
+                        Rect(cropRect),
+
                     rotationDegrees =
                         image.imageInfo.rotationDegrees
                 )
@@ -279,31 +295,47 @@ class FrameAnalyzer(
             onDetectionResult(result)
 
             /*
-             * Occasional diagnostics.
+             * Diagnostics.
              */
-            if (frameCount % 15 == 0) {
+            if (
+                frameCount % LOG_EVERY_N_FRAMES == 0
+            ) {
 
                 Log.d(
                     TAG,
                     """
-                    Target: ${selectedColorName ?: "None"}
+                    Target:
+                    ${selectedColorName ?: "None"}
 
-                    Color match: ${
+                    Raw match:
+                    ${
                         String.format(
                             Locale.US,
                             "%.2f",
-                            matchPercent
+                            rawMatchPercent
+                        )
+                    }%
+
+                    Smoothed match:
+                    ${
+                        String.format(
+                            Locale.US,
+                            "%.2f",
+                            stableMatchPercent
                         )
                     }%
 
                     Largest region samples:
                     ${largestRegion?.pixelCount ?: 0}
 
-                    Bounding box:
-                    ${boundingBox ?: "None"}
+                    Raw bounding box:
+                    ${rawBoundingBox ?: "None"}
 
-                    Crop rect:
-                    $cropRect
+                    Stable bounding box:
+                    ${stableBoundingBox ?: "None"}
+
+                    Missed detections:
+                    $missedDetections
 
                     Rotation:
                     ${image.imageInfo.rotationDegrees}°
@@ -321,13 +353,260 @@ class FrameAnalyzer(
 
         } finally {
 
-            /*
-             * Critical:
-             * CameraX requires the ImageProxy
-             * to be released after analysis.
-             */
             image.close()
         }
+    }
+
+    /*
+     * Smooth Bounding Box coordinates.
+     *
+     * This is effectively a low-pass filter.
+     */
+    private fun stabilizeBoundingBox(
+        currentBox: RectF?
+    ): RectF? {
+
+        /*
+         * No region detected in this analysis.
+         */
+        if (currentBox == null) {
+
+            missedDetections++
+
+            /*
+             * Keep the previous box for a short period.
+             *
+             * This prevents the overlay from blinking
+             * when one or two frames fail because of
+             * lighting, motion blur, etc.
+             */
+            if (
+                missedDetections <=
+                MAX_MISSED_DETECTIONS
+            ) {
+
+                return previousBoundingBox
+                    ?.let { RectF(it) }
+            }
+
+            /*
+             * Candidate has really disappeared.
+             */
+            previousBoundingBox = null
+
+            return null
+        }
+
+        missedDetections = 0
+
+        val previous =
+            previousBoundingBox
+
+        /*
+         * First detection.
+         */
+        if (previous == null) {
+
+            val firstBox =
+                RectF(currentBox)
+
+            previousBoundingBox =
+                RectF(firstBox)
+
+            return firstBox
+        }
+
+        /*
+         * Determine whether this new candidate
+         * is probably the same physical object.
+         */
+        val iou =
+            intersectionOverUnion(
+                previous,
+                currentBox
+            )
+
+        /*
+         * If overlap is extremely small,
+         * the candidate probably moved a lot
+         * or another object became dominant.
+         *
+         * Do not slowly animate across the screen;
+         * snap directly to the new candidate.
+         */
+        if (
+            iou < SNAP_IOU_THRESHOLD
+        ) {
+
+            val snappedBox =
+                RectF(currentBox)
+
+            previousBoundingBox =
+                RectF(snappedBox)
+
+            return snappedBox
+        }
+
+        /*
+         * Exponential smoothing.
+         *
+         * New =
+         * Old + alpha * (Current - Old)
+         */
+        val stableBox =
+            RectF(
+                lerp(
+                    previous.left,
+                    currentBox.left,
+                    BOX_SMOOTHING_ALPHA
+                ),
+
+                lerp(
+                    previous.top,
+                    currentBox.top,
+                    BOX_SMOOTHING_ALPHA
+                ),
+
+                lerp(
+                    previous.right,
+                    currentBox.right,
+                    BOX_SMOOTHING_ALPHA
+                ),
+
+                lerp(
+                    previous.bottom,
+                    currentBox.bottom,
+                    BOX_SMOOTHING_ALPHA
+                )
+            )
+
+        previousBoundingBox =
+            RectF(stableBox)
+
+        return stableBox
+    }
+
+    /*
+     * Smooth color percentage shown in UI.
+     */
+    private fun smoothMatchPercent(
+        currentPercent: Float
+    ): Float {
+
+        if (!hasSmoothedMatchPercent) {
+
+            smoothedMatchPercent =
+                currentPercent
+
+            hasSmoothedMatchPercent =
+                true
+
+            return smoothedMatchPercent
+        }
+
+        smoothedMatchPercent =
+            lerp(
+                smoothedMatchPercent,
+                currentPercent,
+                MATCH_SMOOTHING_ALPHA
+            )
+
+        return smoothedMatchPercent
+    }
+
+    private fun intersectionOverUnion(
+        first: RectF,
+        second: RectF
+    ): Float {
+
+        val intersectionLeft =
+            max(
+                first.left,
+                second.left
+            )
+
+        val intersectionTop =
+            max(
+                first.top,
+                second.top
+            )
+
+        val intersectionRight =
+            min(
+                first.right,
+                second.right
+            )
+
+        val intersectionBottom =
+            min(
+                first.bottom,
+                second.bottom
+            )
+
+        val intersectionWidth =
+            max(
+                0f,
+                intersectionRight -
+                        intersectionLeft
+            )
+
+        val intersectionHeight =
+            max(
+                0f,
+                intersectionBottom -
+                        intersectionTop
+            )
+
+        val intersectionArea =
+            intersectionWidth *
+                    intersectionHeight
+
+        if (intersectionArea <= 0f) {
+            return 0f
+        }
+
+        val firstArea =
+            max(
+                0f,
+                first.width()
+            ) *
+                    max(
+                        0f,
+                        first.height()
+                    )
+
+        val secondArea =
+            max(
+                0f,
+                second.width()
+            ) *
+                    max(
+                        0f,
+                        second.height()
+                    )
+
+        val unionArea =
+            firstArea +
+                    secondArea -
+                    intersectionArea
+
+        if (unionArea <= 0f) {
+            return 0f
+        }
+
+        return intersectionArea /
+                unionArea
+    }
+
+    private fun lerp(
+        start: Float,
+        end: Float,
+        amount: Float
+    ): Float {
+
+        return start +
+                (end - start) *
+                amount
     }
 
     private fun findLargestConnectedRegion(
@@ -349,9 +628,6 @@ class FrameAnalyzer(
                 mask.size
             )
 
-        /*
-         * Reused integer queue for flood fill.
-         */
         val queue =
             IntArray(
                 mask.size
@@ -388,7 +664,7 @@ class FrameAnalyzer(
             var maxY = 0
 
             /*
-             * Flood fill / BFS.
+             * Breadth-first flood fill.
              */
             while (
                 queueStart < queueEnd
@@ -422,9 +698,7 @@ class FrameAnalyzer(
                 }
 
                 /*
-                 * 8-connected neighborhood:
-                 * diagonally touching samples can
-                 * belong to the same region.
+                 * 8-connected neighborhood.
                  */
                 for (dy in -1..1) {
 
@@ -473,11 +747,20 @@ class FrameAnalyzer(
 
             val region =
                 Region(
-                    pixelCount = pixelCount,
-                    minX = minX,
-                    minY = minY,
-                    maxX = maxX,
-                    maxY = maxY
+                    pixelCount =
+                        pixelCount,
+
+                    minX =
+                        minX,
+
+                    minY =
+                        minY,
+
+                    maxX =
+                        maxX,
+
+                    maxY =
+                        maxY
                 )
 
             if (
@@ -518,9 +801,8 @@ class FrameAnalyzer(
             targetHsv[2]
 
         /*
-         * Hue is unreliable when saturation
-         * is very low, so white/gray/black
-         * need special handling.
+         * Low-saturation colors need
+         * special handling.
          */
         if (
             targetSaturation < 0.15f
@@ -558,10 +840,7 @@ class FrameAnalyzer(
         }
 
         /*
-         * Hue is circular:
-         *
-         * 359° and 1° are only
-         * two degrees apart.
+         * Hue is circular.
          */
         val rawHueDistance =
             abs(
@@ -588,11 +867,6 @@ class FrameAnalyzer(
                         targetValue
             )
 
-        /*
-         * Broad tolerance is intentional:
-         * lighting can strongly affect the
-         * appearance of the real object.
-         */
         return (
                 hueDistance <= 18f &&
                         saturationDistance <= 0.45f &&
@@ -614,22 +888,53 @@ class FrameAnalyzer(
             "LostLensFrame"
 
         /*
-         * Analyze one pixel per 4 x 4 block.
+         * Pixel sampling density.
          */
         const val SAMPLE_STEP =
             4
 
         /*
-         * Perform the heavier region analysis
-         * every three camera frames.
+         * Heavy analysis frequency.
          */
         const val ANALYZE_EVERY_N_FRAMES =
             3
 
         /*
-         * Reject extremely tiny connected areas.
+         * Minimum connected component size.
          */
         const val MIN_REGION_SAMPLES =
             12
+
+        /*
+         * Bounding box smoothing.
+         *
+         * Lower = smoother but slower.
+         * Higher = faster but more jittery.
+         */
+        const val BOX_SMOOTHING_ALPHA =
+            0.28f
+
+        /*
+         * Percentage smoothing.
+         */
+        const val MATCH_SMOOTHING_ALPHA =
+            0.25f
+
+        /*
+         * If two boxes hardly overlap,
+         * treat them as different positions.
+         */
+        const val SNAP_IOU_THRESHOLD =
+            0.08f
+
+        /*
+         * Keep the last box for a couple
+         * of missed analyses to avoid blinking.
+         */
+        const val MAX_MISSED_DETECTIONS =
+            2
+
+        const val LOG_EVERY_N_FRAMES =
+            15
     }
 }
