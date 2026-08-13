@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.google.mediapipe.tasks.components.containers.Embedding
 import com.mofaegh.lostlens.ai.ImageSimilarityEngine
 import com.mofaegh.lostlens.camera.ColorDetectionResult
 import com.mofaegh.lostlens.camera.FrameAnalyzer
@@ -60,28 +61,30 @@ fun SearchScreen(
     val context =
         LocalContext.current
 
-    /*
-     * Camera / color detection result.
-     */
     var detectionResult by remember {
         mutableStateOf<ColorDetectionResult?>(null)
     }
 
-    val colorMatchPercent =
-        detectionResult?.matchPercent ?: 0f
+    var imageSimilarityEngine by remember {
+        mutableStateOf<ImageSimilarityEngine?>(null)
+    }
 
-    /*
-     * AI reference-photo state.
-     *
-     * It resets automatically whenever
-     * the selected reference photo changes.
-     */
+    var referenceEmbedding by remember {
+        mutableStateOf<Embedding?>(null)
+    }
+
+    var visualSimilarity by remember {
+        mutableStateOf<Float?>(null)
+    }
+
     var aiStatus by remember(
         selectedPhotoUri
     ) {
 
         mutableStateOf(
-            if (selectedPhotoUri != null) {
+            if (
+                selectedPhotoUri != null
+            ) {
                 "Preparing AI reference..."
             } else {
                 null
@@ -89,20 +92,34 @@ fun SearchScreen(
         )
     }
 
+    val colorMatchPercent =
+        detectionResult
+            ?.matchPercent
+            ?: 0f
+
     /*
-     * This is our first actual AI inference.
-     *
-     * The selected reference image is sent
-     * through MobileNetV3 via MediaPipe and
-     * converted into an embedding vector.
+     * Build reference embedding and keep both
+     * the engine and embedding alive.
      */
     LaunchedEffect(
         selectedPhotoUri
     ) {
 
-        if (selectedPhotoUri == null) {
+        imageSimilarityEngine =
+            null
 
-            aiStatus = null
+        referenceEmbedding =
+            null
+
+        visualSimilarity =
+            null
+
+        if (
+            selectedPhotoUri == null
+        ) {
+
+            aiStatus =
+                null
 
             return@LaunchedEffect
         }
@@ -112,7 +129,7 @@ fun SearchScreen(
 
         try {
 
-            val embeddingSize =
+            val engineAndEmbedding =
                 withContext(
                     Dispatchers.Default
                 ) {
@@ -125,21 +142,33 @@ fun SearchScreen(
                     try {
 
                         val embedding =
-                            engine.createEmbeddingFromUri(
-                                Uri.parse(
-                                    selectedPhotoUri
+                            engine
+                                .createEmbeddingFromUri(
+                                    Uri.parse(
+                                        selectedPhotoUri
+                                    )
                                 )
-                            )
 
-                        embedding
-                            .floatEmbedding()
-                            .size
+                        Pair(
+                            engine,
+                            embedding
+                        )
 
-                    } finally {
+                    } catch (
+                        exception: Exception
+                    ) {
 
                         engine.close()
+
+                        throw exception
                     }
                 }
+
+            imageSimilarityEngine =
+                engineAndEmbedding.first
+
+            referenceEmbedding =
+                engineAndEmbedding.second
 
             aiStatus =
                 "AI reference ready"
@@ -148,7 +177,12 @@ fun SearchScreen(
                 AI_TAG,
                 """
                 Reference embedding created successfully.
-                Dimensions: $embeddingSize
+                Dimensions: ${
+                    engineAndEmbedding
+                        .second
+                        .floatEmbedding()
+                        .size
+                }
                 """.trimIndent()
             )
 
@@ -167,14 +201,29 @@ fun SearchScreen(
         }
     }
 
+    /*
+     * Close the MediaPipe task when its engine
+     * is replaced or SearchScreen disappears.
+     */
+    DisposableEffect(
+        imageSimilarityEngine
+    ) {
+
+        val engineForThisEffect =
+            imageSimilarityEngine
+
+        onDispose {
+
+            engineForThisEffect
+                ?.close()
+        }
+    }
+
     Box(
         modifier =
             Modifier.fillMaxSize()
     ) {
 
-        /*
-         * Camera preview.
-         */
         CameraPreview(
             selectedColorName =
                 selectedColorName,
@@ -182,24 +231,32 @@ fun SearchScreen(
             selectedColorArgb =
                 selectedColorArgb,
 
+            imageSimilarityEngine =
+                imageSimilarityEngine,
+
+            referenceEmbedding =
+                referenceEmbedding,
+
             onDetectionResult = { result ->
 
                 detectionResult =
                     result
             },
 
+            onVisualSimilarityCalculated = {
+                    similarity ->
+
+                visualSimilarity =
+                    similarity
+            },
+
             modifier =
                 Modifier.fillMaxSize()
         )
 
-        /*
-         * Candidate Bounding Box.
-         *
-         * detectionResult.boundingBox has already
-         * been converted into PreviewView coordinates.
-         */
         val boundingBox =
-            detectionResult?.boundingBox
+            detectionResult
+                ?.boundingBox
 
         if (
             boundingBox != null
@@ -216,8 +273,11 @@ fun SearchScreen(
 
                     topLeft =
                         Offset(
-                            x = boundingBox.left,
-                            y = boundingBox.top
+                            x =
+                                boundingBox.left,
+
+                            y =
+                                boundingBox.top
                         ),
 
                     size =
@@ -244,9 +304,6 @@ fun SearchScreen(
             }
         }
 
-        /*
-         * Back button.
-         */
         TextButton(
             onClick =
                 onBack,
@@ -274,15 +331,17 @@ fun SearchScreen(
         ) {
 
             Text(
-                text = "← Back",
-                color = Color.White,
-                fontSize = 15.sp
+                text =
+                    "← Back",
+
+                color =
+                    Color.White,
+
+                fontSize =
+                    15.sp
             )
         }
 
-        /*
-         * Bottom search status panel.
-         */
         Column(
             modifier =
                 Modifier
@@ -313,33 +372,21 @@ fun SearchScreen(
                 Alignment.CenterHorizontally
         ) {
 
-            /*
-             * Main search title.
-             */
             Text(
                 text =
                     when {
 
-                        selectedColorName != null &&
-                                selectedPhotoUri != null -> {
+                        selectedColorName != null ->
 
                             "Searching for $selectedColorName"
-                        }
 
-                        selectedColorName != null -> {
-
-                            "Searching for $selectedColorName"
-                        }
-
-                        selectedPhotoUri != null -> {
+                        selectedPhotoUri != null ->
 
                             "Searching with reference photo"
-                        }
 
-                        else -> {
+                        else ->
 
                             "Searching..."
-                        }
                     },
 
                 color =
@@ -352,9 +399,6 @@ fun SearchScreen(
                     FontWeight.SemiBold
             )
 
-            /*
-             * Classic CV / HSV status.
-             */
             if (
                 selectedColorArgb != null
             ) {
@@ -410,9 +454,6 @@ fun SearchScreen(
                 )
             }
 
-            /*
-             * AI reference-photo status.
-             */
             if (
                 aiStatus != null
             ) {
@@ -427,27 +468,97 @@ fun SearchScreen(
                         ),
 
                     color =
-                        when (
-                            aiStatus
-                        ) {
-
-                            "AI reference ready" ->
-                                Color.White
-
-                            "AI reference failed" ->
-                                Color.White.copy(
-                                    alpha = 0.90f
-                                )
-
-                            else ->
-                                Color.White.copy(
-                                    alpha = 0.70f
-                                )
-                        },
+                        Color.White.copy(
+                            alpha =
+                                if (
+                                    aiStatus ==
+                                    "AI reference ready"
+                                ) {
+                                    0.90f
+                                } else {
+                                    0.70f
+                                }
+                        ),
 
                     fontSize =
                         12.sp
                 )
+            }
+
+            if (
+                aiStatus ==
+                "AI reference ready"
+            ) {
+
+                if (
+                    selectedColorArgb == null
+                ) {
+
+                    Text(
+                        text =
+                            "Choose a color to generate candidates",
+
+                        modifier =
+                            Modifier.padding(
+                                top = 3.dp
+                            ),
+
+                        color =
+                            Color.White.copy(
+                                alpha = 0.65f
+                            ),
+
+                        fontSize =
+                            12.sp
+                    )
+
+                } else if (
+                    visualSimilarity != null
+                ) {
+
+                    Text(
+                        text =
+                            String.format(
+                                Locale.US,
+                                "Visual similarity: %.3f",
+                                visualSimilarity
+                            ),
+
+                        modifier =
+                            Modifier.padding(
+                                top = 4.dp
+                            ),
+
+                        color =
+                            Color.White,
+
+                        fontSize =
+                            13.sp,
+
+                        fontWeight =
+                            FontWeight.SemiBold
+                    )
+
+                } else {
+
+                    Text(
+                        text =
+                            "Waiting for AI candidate comparison...",
+
+                        modifier =
+                            Modifier.padding(
+                                top = 3.dp
+                            ),
+
+                        color =
+                            Color.White.copy(
+                                alpha = 0.65f
+                            ),
+
+                        fontSize =
+                            12.sp
+                    )
+                }
             }
         }
     }
@@ -457,7 +568,14 @@ fun SearchScreen(
 private fun CameraPreview(
     selectedColorName: String?,
     selectedColorArgb: Int?,
-    onDetectionResult: (ColorDetectionResult) -> Unit,
+    imageSimilarityEngine:
+    ImageSimilarityEngine?,
+    referenceEmbedding:
+    Embedding?,
+    onDetectionResult:
+        (ColorDetectionResult) -> Unit,
+    onVisualSimilarityCalculated:
+        (Float?) -> Unit,
     modifier: Modifier = Modifier
 ) {
 
@@ -467,9 +585,6 @@ private fun CameraPreview(
     val lifecycleOwner =
         context as LifecycleOwner
 
-    /*
-     * Camera preview surface.
-     */
     val previewView =
         remember {
 
@@ -489,9 +604,6 @@ private fun CameraPreview(
             }
         }
 
-    /*
-     * CameraX provider.
-     */
     val cameraProviderFuture =
         remember {
 
@@ -501,22 +613,6 @@ private fun CameraPreview(
                 )
         }
 
-    /*
-     * Dedicated analyzer thread.
-     */
-    val cameraExecutor =
-        remember {
-
-            Executors
-                .newSingleThreadExecutor()
-        }
-
-    /*
-     * CameraX ImageAnalysis.
-     *
-     * We request RGBA frames because
-     * FrameAnalyzer directly reads RGB values.
-     */
     val imageAnalysis =
         remember {
 
@@ -536,10 +632,6 @@ private fun CameraPreview(
                 .build()
         }
 
-    /*
-     * Native CameraX PreviewView
-     * inside Jetpack Compose.
-     */
     AndroidView(
         factory = {
 
@@ -550,11 +642,19 @@ private fun CameraPreview(
             modifier
     )
 
+    /*
+     * This effect restarts once when the AI
+     * reference becomes ready. Its executor
+     * is created inside the effect so a restarted
+     * effect never reuses a shutdown executor.
+     */
     DisposableEffect(
         lifecycleOwner,
         previewView,
         selectedColorName,
-        selectedColorArgb
+        selectedColorArgb,
+        imageSimilarityEngine,
+        referenceEmbedding
     ) {
 
         val mainExecutor =
@@ -563,9 +663,10 @@ private fun CameraPreview(
                     context
                 )
 
-        /*
-         * Attach our custom computer-vision analyzer.
-         */
+        val cameraExecutor =
+            Executors
+                .newSingleThreadExecutor()
+
         imageAnalysis.setAnalyzer(
             cameraExecutor,
 
@@ -576,25 +677,20 @@ private fun CameraPreview(
                 selectedColorArgb =
                     selectedColorArgb,
 
+                imageSimilarityEngine =
+                    imageSimilarityEngine,
+
+                referenceEmbedding =
+                    referenceEmbedding,
+
                 onDetectionResult = { result ->
 
-                    /*
-                     * FrameAnalyzer runs on the
-                     * background camera executor.
-                     *
-                     * UI updates must happen
-                     * on the main thread.
-                     */
                     mainExecutor.execute {
 
                         val analysisBox =
-                            result.boundingBox
+                            result
+                                .boundingBox
 
-                        /*
-                         * Convert ImageAnalysis
-                         * bounding-box coordinates
-                         * into PreviewView coordinates.
-                         */
                         if (
                             analysisBox != null &&
                             previewView.width > 0 &&
@@ -639,13 +735,21 @@ private fun CameraPreview(
                             )
                         }
                     }
+                },
+
+                onVisualSimilarityCalculated = {
+                        similarity ->
+
+                    mainExecutor.execute {
+
+                        onVisualSimilarityCalculated(
+                            similarity
+                        )
+                    }
                 }
             )
         )
 
-        /*
-         * Camera initialization.
-         */
         val listener =
             Runnable {
 
@@ -655,10 +759,6 @@ private fun CameraPreview(
                         cameraProviderFuture
                             .get()
 
-                    /*
-                     * Wait until PreviewView
-                     * has real dimensions.
-                     */
                     previewView.post {
 
                         try {
@@ -678,18 +778,9 @@ private fun CameraPreview(
                                 CameraSelector
                                     .DEFAULT_BACK_CAMERA
 
-                            /*
-                             * Remove old use cases before
-                             * binding the new pipeline.
-                             */
                             cameraProvider
                                 .unbindAll()
 
-                            /*
-                             * PreviewView ViewPort helps
-                             * Preview and ImageAnalysis
-                             * use matching sensor regions.
-                             */
                             val viewPort =
                                 previewView
                                     .viewPort
@@ -725,9 +816,6 @@ private fun CameraPreview(
 
                             } else {
 
-                                /*
-                                 * Safe fallback.
-                                 */
                                 cameraProvider
                                     .bindToLifecycle(
                                         lifecycleOwner,
@@ -772,9 +860,6 @@ private fun CameraPreview(
                 mainExecutor
             )
 
-        /*
-         * Cleanup when leaving SearchScreen.
-         */
         onDispose {
 
             imageAnalysis
@@ -804,10 +889,6 @@ private fun CameraPreview(
     }
 }
 
-/*
- * Convert coordinates from ImageAnalysis
- * into PreviewView coordinates.
- */
 private fun createAnalysisToPreviewMatrix(
     cropRect: Rect,
     rotationDegrees: Int,
@@ -818,10 +899,6 @@ private fun createAnalysisToPreviewMatrix(
     val matrix =
         Matrix()
 
-    /*
-     * Source:
-     * ImageAnalysis crop corners.
-     */
     val source =
         floatArrayOf(
 
@@ -838,10 +915,6 @@ private fun createAnalysisToPreviewMatrix(
             cropRect.bottom.toFloat()
         )
 
-    /*
-     * Destination:
-     * PreviewView corners.
-     */
     val destination =
         floatArrayOf(
 
@@ -858,20 +931,12 @@ private fun createAnalysisToPreviewMatrix(
             previewHeight.toFloat()
         )
 
-    /*
-     * Normalize rotation.
-     */
     val normalizedRotation =
         (
                 rotationDegrees % 360 +
                         360
                 ) % 360
 
-    /*
-     * Each vertex contains x + y,
-     * therefore one 90-degree corner
-     * shift equals two array entries.
-     */
     val vertexSize =
         2
 
@@ -884,7 +949,8 @@ private fun createAnalysisToPreviewMatrix(
         destination.clone()
 
     for (
-    index in source.indices
+    index in
+    source.indices
     ) {
 
         val sourceIndex =
@@ -894,15 +960,14 @@ private fun createAnalysisToPreviewMatrix(
                     ) %
                     source.size
 
-        destination[index] =
+        destination[
+            index
+        ] =
             originalDestination[
                 sourceIndex
             ]
     }
 
-    /*
-     * Build perspective transform.
-     */
     matrix.setPolyToPoly(
         source,
         0,

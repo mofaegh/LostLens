@@ -1,9 +1,11 @@
 package com.mofaegh.lostlens.ai
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.components.containers.Embedding
 import com.google.mediapipe.tasks.components.utils.CosineSimilarity
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -22,9 +24,7 @@ class ImageSimilarityEngine(
 
         val baseOptions =
             BaseOptions.builder()
-                .setModelAssetPath(
-                    MODEL_NAME
-                )
+                .setModelAssetPath(MODEL_NAME)
                 .build()
 
         val options =
@@ -56,25 +56,11 @@ class ImageSimilarityEngine(
                 uri
             ).build()
 
-        try {
+        return try {
 
-            val result =
-                imageEmbedder.embed(
-                    mpImage
-                )
-
-            val embeddings =
-                result
-                    .embeddingResult()
-                    .embeddings()
-
-            require(
-                embeddings.isNotEmpty()
-            ) {
-                "ImageEmbedder returned no embeddings."
-            }
-
-            return embeddings.first()
+            createEmbedding(
+                mpImage
+            )
 
         } finally {
 
@@ -82,15 +68,83 @@ class ImageSimilarityEngine(
         }
     }
 
+    fun createEmbeddingFromBitmap(
+        bitmap: Bitmap
+    ): Embedding {
+
+        val argbBitmap: Bitmap =
+            if (
+                bitmap.config ==
+                Bitmap.Config.ARGB_8888
+            ) {
+
+                bitmap
+
+            } else {
+
+                bitmap.copy(
+                    Bitmap.Config.ARGB_8888,
+                    false
+                ) ?: error(
+                    "Could not convert candidate bitmap to ARGB_8888."
+                )
+            }
+
+        val mpImage =
+            BitmapImageBuilder(
+                argbBitmap
+            ).build()
+
+        return try {
+
+            createEmbedding(
+                mpImage
+            )
+
+        } finally {
+
+            mpImage.close()
+
+            if (
+                argbBitmap !== bitmap
+            ) {
+                argbBitmap.recycle()
+            }
+        }
+    }
+
+    private fun createEmbedding(
+        mpImage: MPImage
+    ): Embedding {
+
+        val result =
+            imageEmbedder.embed(
+                mpImage
+            )
+
+        val embeddings =
+            result
+                .embeddingResult()
+                .embeddings()
+
+        require(
+            embeddings.isNotEmpty()
+        ) {
+            "ImageEmbedder returned no embeddings."
+        }
+
+        return embeddings.first()
+    }
+
     fun cosineSimilarity(
-        first: Embedding,
-        second: Embedding
+        reference: Embedding,
+        candidate: Embedding
     ): Float {
 
         return CosineSimilarity
             .compute(
-                first,
-                second
+                reference,
+                candidate
             )
             .toFloat()
     }
