@@ -28,17 +28,36 @@ class FrameAnalyzer(
 
     private var frameCount = 0
 
-    private var previousBoundingBox: RectF? =
-        null
+    /*
+     * Bounding-box stabilization state.
+     */
+    private var previousBoundingBox: RectF? = null
+    private var missedDetections = 0
 
-    private var missedDetections =
-        0
+    /*
+     * Color percentage stabilization state.
+     */
+    private var smoothedMatchPercent = 0f
+    private var hasSmoothedMatchPercent = false
 
-    private var smoothedMatchPercent =
-        0f
+    /*
+     * AI similarity stabilization state.
+     *
+     * We do NOT want one noisy inference to suddenly
+     * change the similarity score shown to the user.
+     */
+    private var smoothedVisualSimilarity = 0f
+    private var hasSmoothedVisualSimilarity = false
 
-    private var hasSmoothedMatchPercent =
-        false
+    /*
+     * Candidate used during the previous AI comparison.
+     *
+     * If the current candidate moves to a completely
+     * different area, it may be a different object.
+     * In that situation the old AI score must not
+     * contaminate the new candidate.
+     */
+    private var previousAiBoundingBox: RectF? = null
 
     private val targetHsv: FloatArray? =
         selectedColorArgb?.let { argb ->
@@ -61,12 +80,19 @@ class FrameAnalyzer(
             frameCount++
 
             /*
-             * Current AI candidate generation still
-             * needs the HSV color clue.
+             * Current candidate generation still uses
+             * the selected color.
+             *
+             * Photo-only search will be implemented
+             * in a later stage.
              */
             val target =
                 targetHsv ?: return
 
+            /*
+             * HSV + connected-component analysis
+             * does not need to run on every frame.
+             */
             if (
                 frameCount %
                 ANALYZE_EVERY_N_FRAMES != 0
@@ -106,6 +132,9 @@ class FrameAnalyzer(
                 return
             }
 
+            /*
+             * Create sampled binary mask.
+             */
             val gridWidth =
                 (
                         cropWidth +
@@ -124,17 +153,14 @@ class FrameAnalyzer(
                             gridHeight
                 )
 
-            var matchedPixels =
-                0
-
-            var sampledPixels =
-                0
+            var matchedPixels = 0
+            var sampledPixels = 0
 
             val pixelHsv =
                 FloatArray(3)
 
             /*
-             * Build sampled HSV mask.
+             * Build HSV color mask.
              */
             for (
             gridY in
@@ -181,6 +207,14 @@ class FrameAnalyzer(
                         continue
                     }
 
+                    /*
+                     * CameraX RGBA_8888
+                     *
+                     * +0 = Red
+                     * +1 = Green
+                     * +2 = Blue
+                     * +3 = Alpha
+                     */
                     val red =
                         buffer.get(
                             pixelOffset
@@ -205,8 +239,8 @@ class FrameAnalyzer(
 
                     val matches =
                         isColorMatch(
-                            pixelHsv,
-                            target
+                            pixelHsv = pixelHsv,
+                            targetHsv = target
                         )
 
                     if (matches) {
@@ -224,6 +258,9 @@ class FrameAnalyzer(
                 }
             }
 
+            /*
+             * Raw HSV percentage.
+             */
             val rawMatchPercent =
                 if (
                     sampledPixels > 0
@@ -238,11 +275,17 @@ class FrameAnalyzer(
                     0f
                 }
 
+            /*
+             * Stabilized HSV percentage.
+             */
             val stableMatchPercent =
                 smoothMatchPercent(
                     rawMatchPercent
                 )
 
+            /*
+             * Find largest connected matching region.
+             */
             val largestRegion =
                 findLargestConnectedRegion(
                     mask = colorMask,
@@ -250,6 +293,9 @@ class FrameAnalyzer(
                     height = gridHeight
                 )
 
+            /*
+             * Raw candidate bounding box.
+             */
             val rawBoundingBox =
                 if (
                     largestRegion != null &&
@@ -292,6 +338,9 @@ class FrameAnalyzer(
                     null
                 }
 
+            /*
+             * Smooth candidate position.
+             */
             val stableBoundingBox =
                 stabilizeBoundingBox(
                     rawBoundingBox
@@ -318,12 +367,16 @@ class FrameAnalyzer(
             )
 
             /*
-             * If no reliable candidate exists,
-             * clear the previous AI score.
+             * Candidate disappeared.
+             *
+             * Do not keep showing the AI score
+             * of an object that is no longer present.
              */
             if (
                 stableBoundingBox == null
             ) {
+
+                resetVisualSimilarity()
 
                 onVisualSimilarityCalculated(
                     null
@@ -338,6 +391,9 @@ class FrameAnalyzer(
                 )
             }
 
+            /*
+             * Diagnostic CV logs.
+             */
             if (
                 frameCount %
                 LOG_EVERY_N_FRAMES == 0
@@ -349,7 +405,7 @@ class FrameAnalyzer(
                     Target:
                     ${selectedColorName ?: "None"}
 
-                    Raw match:
+                    Raw color match:
                     ${
                         String.format(
                             Locale.US,
@@ -358,7 +414,7 @@ class FrameAnalyzer(
                         )
                     }%
 
-                    Stable match:
+                    Stable color match:
                     ${
                         String.format(
                             Locale.US,
@@ -370,10 +426,10 @@ class FrameAnalyzer(
                     Region samples:
                     ${largestRegion?.pixelCount ?: 0}
 
-                    Raw box:
+                    Raw bounding box:
                     ${rawBoundingBox ?: "None"}
 
-                    Stable box:
+                    Stable bounding box:
                     ${stableBoundingBox ?: "None"}
                     """.trimIndent()
                 )
@@ -395,6 +451,12 @@ class FrameAnalyzer(
         }
     }
 
+    /*
+     * Run MobileNet only occasionally.
+     *
+     * Neural inference is substantially heavier
+     * than HSV matching.
+     */
     private fun runAiComparisonIfNeeded(
         image: ImageProxy,
         candidateBox: RectF
@@ -408,16 +470,61 @@ class FrameAnalyzer(
             referenceEmbedding
                 ?: return
 
-        /*
-         * MobileNet inference is much heavier
-         * than HSV matching, so do not run AI
-         * on every camera frame.
-         */
         if (
             frameCount %
             AI_EVERY_N_FRAMES != 0
         ) {
             return
+        }
+
+        /*
+         * Before mixing the new similarity with
+         * previous scores, check whether this is
+         * probably still the same candidate.
+         */
+        val previousAiBox =
+            previousAiBoundingBox
+
+        if (
+            previousAiBox != null
+        ) {
+
+            val candidateIou =
+                intersectionOverUnion(
+                    previousAiBox,
+                    candidateBox
+                )
+
+            /*
+             * Almost no overlap means that the
+             * dominant candidate probably changed.
+             *
+             * Example:
+             * case leaves the frame and scissors
+             * becomes the largest red object.
+             */
+            if (
+                candidateIou <
+                AI_CANDIDATE_RESET_IOU
+            ) {
+
+                resetVisualSimilarity()
+
+                Log.d(
+                    AI_TAG,
+                    """
+                    AI candidate changed.
+                    Similarity history reset.
+                    IoU: ${
+                        String.format(
+                            Locale.US,
+                            "%.3f",
+                            candidateIou
+                        )
+                    }
+                    """.trimIndent()
+                )
+            }
         }
 
         var candidateBitmap: Bitmap? =
@@ -438,17 +545,24 @@ class FrameAnalyzer(
                 return
             }
 
+            /*
+             * Candidate -> 1024-D embedding.
+             */
             val candidateEmbedding =
                 engine
                     .createEmbeddingFromBitmap(
                         candidateBitmap
                     )
 
-            val similarity =
+            /*
+             * Raw cosine similarity.
+             */
+            val rawSimilarity =
                 engine
                     .cosineSimilarity(
                         reference =
                             reference,
+
                         candidate =
                             candidateEmbedding
                     )
@@ -457,19 +571,49 @@ class FrameAnalyzer(
                         1f
                     )
 
+            /*
+             * Multi-frame stable similarity.
+             */
+            val stableSimilarity =
+                smoothVisualSimilarity(
+                    rawSimilarity
+                )
+
+            /*
+             * Save the candidate that produced
+             * this AI measurement.
+             */
+            previousAiBoundingBox =
+                RectF(
+                    candidateBox
+                )
+
+            /*
+             * UI only receives stable value.
+             */
             onVisualSimilarityCalculated(
-                similarity
+                stableSimilarity
             )
 
             Log.d(
                 AI_TAG,
-                "Candidate visual similarity: ${
+                """
+                Raw visual similarity: ${
                     String.format(
                         Locale.US,
                         "%.4f",
-                        similarity
+                        rawSimilarity
                     )
-                }"
+                }
+
+                Stable visual similarity: ${
+                    String.format(
+                        Locale.US,
+                        "%.4f",
+                        stableSimilarity
+                    )
+                }
+                """.trimIndent()
             )
 
         } catch (
@@ -490,13 +634,64 @@ class FrameAnalyzer(
     }
 
     /*
-     * Creates a real bitmap from the candidate
-     * section of the RGBA camera frame.
+     * Exponential Moving Average for AI score.
      *
-     * Some padding is added because the HSV box
-     * may represent only the colored part of an
-     * object, while MobileNet should see more
-     * of the complete object.
+     * stable =
+     * previous + alpha * (new - previous)
+     *
+     * A low alpha rejects sudden noisy changes.
+     */
+    private fun smoothVisualSimilarity(
+        currentSimilarity: Float
+    ): Float {
+
+        if (
+            !hasSmoothedVisualSimilarity
+        ) {
+
+            smoothedVisualSimilarity =
+                currentSimilarity
+
+            hasSmoothedVisualSimilarity =
+                true
+
+            return smoothedVisualSimilarity
+        }
+
+        smoothedVisualSimilarity =
+            lerp(
+                start =
+                    smoothedVisualSimilarity,
+
+                end =
+                    currentSimilarity,
+
+                amount =
+                    AI_SIMILARITY_SMOOTHING_ALPHA
+            )
+
+        return smoothedVisualSimilarity
+    }
+
+    private fun resetVisualSimilarity() {
+
+        smoothedVisualSimilarity =
+            0f
+
+        hasSmoothedVisualSimilarity =
+            false
+
+        previousAiBoundingBox =
+            null
+    }
+
+    /*
+     * Candidate crop used by MobileNet.
+     *
+     * Padding is intentional because HSV often
+     * detects only the colored part of an object.
+     * MobileNet should see some surrounding shape
+     * and structure as well.
      */
     private fun createCandidateBitmap(
         image: ImageProxy,
@@ -522,6 +717,7 @@ class FrameAnalyzer(
             floor(
                 max(
                     cropRect.left.toFloat(),
+
                     candidateBox.left -
                             paddingX
                 )
@@ -536,6 +732,7 @@ class FrameAnalyzer(
             floor(
                 max(
                     cropRect.top.toFloat(),
+
                     candidateBox.top -
                             paddingY
                 )
@@ -550,6 +747,7 @@ class FrameAnalyzer(
             ceil(
                 min(
                     cropRect.right.toFloat(),
+
                     candidateBox.right +
                             paddingX
                 )
@@ -564,6 +762,7 @@ class FrameAnalyzer(
             ceil(
                 min(
                     cropRect.bottom.toFloat(),
+
                     candidateBox.bottom +
                             paddingY
                 )
@@ -709,6 +908,7 @@ class FrameAnalyzer(
             rotatedBitmap !==
             rawBitmap
         ) {
+
             rawBitmap.recycle()
         }
 
@@ -725,6 +925,10 @@ class FrameAnalyzer(
 
             missedDetections++
 
+            /*
+             * Keep box for a few missed frames
+             * to prevent visible blinking.
+             */
             if (
                 missedDetections <=
                 MAX_MISSED_DETECTIONS
@@ -771,6 +975,11 @@ class FrameAnalyzer(
                 currentBox
             )
 
+        /*
+         * Candidate jumped to a very different
+         * location. Snap rather than slowly
+         * animating the old box toward it.
+         */
         if (
             iou <
             SNAP_IOU_THRESHOLD
@@ -883,6 +1092,7 @@ class FrameAnalyzer(
         val intersectionWidth =
             max(
                 0f,
+
                 intersectionRight -
                         intersectionLeft
             )
@@ -890,6 +1100,7 @@ class FrameAnalyzer(
         val intersectionHeight =
             max(
                 0f,
+
                 intersectionBottom -
                         intersectionTop
             )
@@ -1021,6 +1232,9 @@ class FrameAnalyzer(
             var maxY =
                 0
 
+            /*
+             * 8-connected BFS flood fill.
+             */
             while (
                 queueStart <
                 queueEnd
@@ -1154,13 +1368,15 @@ class FrameAnalyzer(
             targetHsv[2]
 
         /*
-         * White / gray / black.
+         * Hue has little meaning for
+         * white / gray / black.
          */
         if (
             targetSaturation <
             0.15f
         ) {
 
+            // White
             if (
                 targetValue >
                 0.80f
@@ -1174,6 +1390,7 @@ class FrameAnalyzer(
                         )
             }
 
+            // Black
             if (
                 targetValue <
                 0.25f
@@ -1185,6 +1402,7 @@ class FrameAnalyzer(
                         )
             }
 
+            // Gray
             return (
                     pixelSaturation <
                             0.25f &&
@@ -1196,6 +1414,9 @@ class FrameAnalyzer(
                     )
         }
 
+        /*
+         * Hue is circular.
+         */
         val rawHueDistance =
             abs(
                 pixelHue -
@@ -1205,6 +1426,7 @@ class FrameAnalyzer(
         val hueDistance =
             min(
                 rawHueDistance,
+
                 360f -
                         rawHueDistance
             )
@@ -1244,21 +1466,40 @@ class FrameAnalyzer(
         private const val AI_TAG =
             "LostLensAI"
 
+        /*
+         * Sample one pixel from each 4x4 block.
+         */
         const val SAMPLE_STEP =
             4
 
+        /*
+         * HSV region analysis frequency.
+         */
         const val ANALYZE_EVERY_N_FRAMES =
             3
 
+        /*
+         * Reject tiny HSV components.
+         */
         const val MIN_REGION_SAMPLES =
             12
 
+        /*
+         * Bounding-box smoothing.
+         */
         const val BOX_SMOOTHING_ALPHA =
             0.28f
 
+        /*
+         * Color percentage smoothing.
+         */
         const val MATCH_SMOOTHING_ALPHA =
             0.25f
 
+        /*
+         * Bounding boxes with almost no overlap
+         * are considered a new position.
+         */
         const val SNAP_IOU_THRESHOLD =
             0.08f
 
@@ -1269,16 +1510,37 @@ class FrameAnalyzer(
             15
 
         /*
-         * About twice per second at ~30 fps.
+         * MobileNet inference frequency.
+         *
+         * ~2 times / second on a 30 fps stream.
          */
         const val AI_EVERY_N_FRAMES =
             15
 
         /*
-         * Include some surrounding visual context
-         * around the HSV candidate.
+         * AI crop padding around HSV candidate.
          */
         const val AI_BOX_PADDING_RATIO =
             0.18f
+
+        /*
+         * EMA smoothing for cosine similarity.
+         *
+         * Smaller:
+         * smoother, slower reaction.
+         *
+         * Larger:
+         * faster, more jitter.
+         */
+        const val AI_SIMILARITY_SMOOTHING_ALPHA =
+            0.30f
+
+        /*
+         * If the AI candidate suddenly moves
+         * somewhere else, forget the previous
+         * similarity history.
+         */
+        const val AI_CANDIDATE_RESET_IOU =
+            0.10f
     }
 }
